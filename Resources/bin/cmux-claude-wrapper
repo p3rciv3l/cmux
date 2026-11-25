@@ -477,6 +477,16 @@ export CMUX_AGENT_LAUNCH_KIND="claude"
 export CMUX_AGENT_LAUNCH_EXECUTABLE="$REAL_CLAUDE"
 export CMUX_AGENT_LAUNCH_ARGV_B64="$(encode_launch_argv "$@")"
 export CMUX_AGENT_LAUNCH_CWD="$PWD"
+# Put cmux's bundled bin first so Claude's clipboard copies reach the pbcopy
+# shim (cross-directory /resume prompt). Restored/agent-resumed launches can
+# start before shell integration adds this directory to PATH.
+CMUX_WRAPPER_BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+if [[ -n "$CMUX_WRAPPER_BIN_DIR" && -x "$CMUX_WRAPPER_BIN_DIR/pbcopy" ]]; then
+    case ":$PATH:" in
+        ":$CMUX_WRAPPER_BIN_DIR:"*) ;;
+        *) export PATH="$CMUX_WRAPPER_BIN_DIR:$PATH" ;;
+    esac
+fi
 if GUARD_PATH="$(ensure_node_options_restore_module)"; then
     if [[ ${NODE_OPTIONS+x} ]]; then
         export CMUX_ORIGINAL_NODE_OPTIONS_PRESENT=1

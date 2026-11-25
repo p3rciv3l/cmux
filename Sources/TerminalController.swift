@@ -2104,6 +2104,10 @@ class TerminalController {
             return v2Result(id: id, self.v2SurfaceResumeClear(params: params))
         case "debug.terminals":
             return v2Result(id: id, self.v2DebugTerminals(params: params))
+        case "claude.resume_elsewhere":
+            return v2Result(id: id, self.v2ClaudeResumeElsewhere(params: params))
+        case "claude.fork_opened":
+            return v2Result(id: id, self.v2ClaudeForkOpened(params: params))
         case "surface.send_text":
             return v2Result(id: id, self.v2SurfaceSendText(params: params))
         case "surface.send_key":
@@ -2578,6 +2582,8 @@ class TerminalController {
             "surface.resume.get",
             "surface.resume.clear",
             "debug.terminals",
+            "claude.resume_elsewhere",
+            "claude.fork_opened",
             "surface.send_text",
             "surface.send_key",
             "surface.report_tty",

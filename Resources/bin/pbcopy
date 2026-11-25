@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# cmux pbcopy wrapper - lets cmux offer a directory choice for Claude Code's
+# cross-directory /resume hint.
+#
+# Claude Code's /resume picker refuses a session that started in another
+# directory and copies `cd <dir> && claude --resume <id>` to the clipboard.
+# When that copy comes from a Claude process inside a cmux terminal
+# (CMUX_CLAUDE_PID is exported by cmux-claude-wrapper), this wrapper still
+# copies the text unchanged, then asks cmux to show a prompt for that tab.
+# Every other invocation execs /usr/bin/pbcopy untouched.
+
+SYSTEM_PBCOPY_BIN="${CMUX_PBCOPY_WRAPPER_SYSTEM_PBCOPY:-/usr/bin/pbcopy}"
+if [[ ! -x "$SYSTEM_PBCOPY_BIN" ]]; then
+    SYSTEM_PBCOPY_BIN="/usr/bin/pbcopy"
+fi
+
+uuid_re='^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
+
+if [[ -z "${CMUX_CLAUDE_PID:-}" ]] || [[ -z "${CMUX_SURFACE_ID:-}" ]] || [[ -z "${CMUX_WORKSPACE_ID:-}" ]] \
+    || [[ "${CMUX_CLAUDE_RESUME_ELSEWHERE:-1}" == "0" ]] \
+    || ! [[ "$CMUX_CLAUDE_PID" =~ ^[0-9]+$ ]] \
+    || ! [[ "$CMUX_SURFACE_ID" =~ $uuid_re ]] || ! [[ "$CMUX_WORKSPACE_ID" =~ $uuid_re ]]; then
+    exec "$SYSTEM_PBCOPY_BIN" "$@"
+fi
+
+tmp_file="$(mktemp "${TMPDIR:-/tmp}/cmux-pbcopy.XXXXXX")" || exec "$SYSTEM_PBCOPY_BIN" "$@"
+trap 'rm -f "$tmp_file"' EXIT
+cat > "$tmp_file"
+"$SYSTEM_PBCOPY_BIN" "$@" < "$tmp_file"
+status=$?
+
+# The hint is one short line; ignore anything else without reading it twice.
+size="$(wc -c < "$tmp_file" | tr -d ' ')"
+if [[ $status -eq 0 ]] && [[ "$size" -gt 0 ]] && [[ "$size" -lt 4096 ]] \
+    && [[ "$(head -c 3 "$tmp_file" 2>/dev/null)" == "cd " ]]; then
+    content="$(cat "$tmp_file" 2>/dev/null)"
+    if [[ "$content" == "cd "*" && claude --resume "* ]]; then
+        SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+        CMUX_CLI="$SELF_DIR/cmux"
+        if [[ -x "$CMUX_CLI" ]]; then
+            command_b64="$(printf '%s' "$content" | base64 | tr -d '\n')"
+            cwd_b64="$(printf '%s' "$PWD" | base64 | tr -d '\n')"
+            params="{\"workspace_id\":\"$CMUX_WORKSPACE_ID\",\"surface_id\":\"$CMUX_SURFACE_ID\",\"agent_pid\":$CMUX_CLAUDE_PID,\"command_b64\":\"$command_b64\",\"cwd_b64\":\"$cwd_b64\"}"
+            # Detach so Claude's clipboard call returns immediately.
+            ("$CMUX_CLI" rpc claude.resume_elsewhere "$params" >/dev/null 2>&1 &)
+        fi
+    fi
+fi
+
+exit $status

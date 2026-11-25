@@ -22052,6 +22052,37 @@ struct CMUXCLI {
         switch subcommand {
         case "session-start", "active":
             telemetry.breadcrumb("claude-hook.session-start")
+            // `/fork` inside Claude Code copies the conversation into a background
+            // session hosted by Claude's shared daemon. Its hooks run with the
+            // daemon's environment (some other tab), so route by transcript
+            // lineage instead: open the fork in a new tab next to its parent.
+            if subcommand == "session-start",
+               let fork = ClaudeBackgroundFork.detect(parsedInput: parsedInput, sessionStore: sessionStore) {
+                var params: [String: Any] = [
+                    "workspace_id": fork.parentWorkspaceId,
+                    "parent_surface_id": fork.parentSurfaceId,
+                    "session_id": fork.sessionId,
+                ]
+                if let cwd = parsedInput.cwd { params["cwd"] = cwd }
+                if let prompt = fork.prompt { params["prompt"] = prompt }
+                if let response = try? client.sendV2(method: "claude.fork_opened", params: params),
+                   let newSurfaceId = response["surface_id"] as? String,
+                   let newWorkspaceId = response["workspace_id"] as? String {
+                    // Later Stop/Notification hooks from the daemon look the
+                    // session up here, so they land on the fork's own tab.
+                    try? sessionStore.upsert(
+                        sessionId: fork.sessionId,
+                        workspaceId: newWorkspaceId,
+                        surfaceId: newSurfaceId,
+                        cwd: parsedInput.cwd,
+                        transcriptPath: parsedInput.transcriptPath,
+                        isRestorable: false,
+                        agentLifecycle: .running
+                    )
+                }
+                print("OK")
+                break
+            }
             let workspaceId = try resolvePreferredWorkspaceIdForClaudeHook(
                 preferred: nil,
                 fallback: workspaceArg,
@@ -33008,5 +33039,94 @@ struct CMUXTermMain {
             let exitCode = (error as? CLIError)?.exitCode ?? 1
             exit(exitCode)
         }
+    }
+}
+
+/// A Claude Code `/fork` session: background-hosted, derived from a session
+/// that cmux already maps to a terminal tab.
+private struct ClaudeBackgroundFork {
+    let sessionId: String
+    let parentSessionId: String
+    let parentWorkspaceId: String
+    let parentSurfaceId: String
+    let prompt: String?
+
+    static func detect(
+        parsedInput: ClaudeHookParsedInput,
+        sessionStore: ClaudeHookSessionStore,
+        transcriptWait: TimeInterval = 2.0
+    ) -> ClaudeBackgroundFork? {
+        guard (parsedInput.rawObject?["source"] as? String) == "fork",
+              let sessionId = parsedInput.sessionId,
+              let transcriptPath = parsedInput.transcriptPath,
+              let lineage = derivedFrom(transcriptPath: transcriptPath, wait: transcriptWait),
+              lineage.via == "background",
+              let parent = try? sessionStore.lookup(sessionId: lineage.parentSessionId) else {
+            return nil
+        }
+        let prompt = parent.transcriptPath.flatMap {
+            forkPrompt(parentTranscriptPath: $0, forkSessionId: sessionId)
+        }
+        return ClaudeBackgroundFork(
+            sessionId: sessionId,
+            parentSessionId: lineage.parentSessionId,
+            parentWorkspaceId: parent.workspaceId,
+            parentSurfaceId: parent.surfaceId,
+            prompt: prompt
+        )
+    }
+
+    /// Reads the fork transcript's `derived-from` record, written as one of
+    /// the first lines. The hook can fire before it is flushed, so poll briefly.
+    static func derivedFrom(transcriptPath: String, wait: TimeInterval) -> (parentSessionId: String, via: String?)? {
+        let deadline = Date().addingTimeInterval(wait)
+        repeat {
+            if let head = readHead(path: transcriptPath, maxBytes: 64 * 1024) {
+                for line in head.split(separator: "\n") where line.contains("\"derived-from\"") {
+                    guard let data = line.data(using: .utf8),
+                          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          object["type"] as? String == "derived-from",
+                          let sessions = object["sessions"] as? [[String: Any]],
+                          let first = sessions.first,
+                          let parentId = first["id"] as? String else { continue }
+                    return (parentId, first["via"] as? String)
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        } while Date() < deadline
+        return nil
+    }
+
+    /// Finds the `/fork <text>` that produced this fork in the parent
+    /// transcript tail (`commandRun` record whose output names the fork id).
+    static func forkPrompt(parentTranscriptPath: String, forkSessionId: String) -> String? {
+        guard let tail = readTail(path: parentTranscriptPath, maxBytes: 512 * 1024) else { return nil }
+        let shortId = String(forkSessionId.prefix(8))
+        for line in tail.split(separator: "\n").reversed() where line.contains("\"commandRun\"") && line.contains(shortId) {
+            guard let data = line.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let commandRun = object["commandRun"] as? [String: Any],
+                  commandRun["command"] as? String == "fork" else { continue }
+            let args = (commandRun["args"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (args?.isEmpty == false) ? args : nil
+        }
+        return nil
+    }
+
+    private static func readHead(path: String, maxBytes: Int) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: maxBytes) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func readTail(path: String, maxBytes: Int) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        guard let size = try? handle.seekToEnd() else { return nil }
+        let start = size > UInt64(maxBytes) ? size - UInt64(maxBytes) : 0
+        try? handle.seek(toOffset: start)
+        guard let data = try? handle.readToEnd() else { return nil }
+        return String(decoding: data, as: UTF8.self)
     }
 }

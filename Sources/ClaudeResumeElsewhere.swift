@@ -186,9 +186,11 @@ enum ClaudeResumeElsewherePrompt {
             presentFallbackAlert(request: request, currentDirectory: currentDirectory, finish: finish)
             return
         }
+        let renderedFont = panel.surface.surface.flatMap { cmuxCurrentSurfaceFont($0) }
         let picker = ClaudeResumeChoiceView(
             sessionDirectory: request.sessionDirectory,
             currentDirectory: currentDirectory,
+            terminalFont: renderedFont,
             onFinish: finish
         )
         picker.mount(in: host)
@@ -357,9 +359,19 @@ extension TerminalController {
 }
 
 
-/// In-terminal picker styled like Claude Code's own selectors: terminal font
-/// and colors, a `❯` marker, number keys, Enter/Esc. Pinned to the bottom of
-/// the tab's terminal; Claude keeps running underneath, so Cancel is instant.
+/// The exact font (family, size, runtime zoom) a terminal surface renders with.
+func cmuxCurrentSurfaceFont(_ surface: ghostty_surface_t) -> NSFont? {
+    guard cmuxSurfacePointerAppearsLive(surface), let raw = ghostty_surface_quicklook_font(surface) else { return nil }
+    let ctFont = Unmanaged<CTFont>.fromOpaque(raw).takeUnretainedValue()
+    return ctFont as NSFont
+}
+
+/// In-terminal picker styled like Claude Code's own selectors: the tab's
+/// rendered font and colors, an accent title and rule, a `❯` marker, number
+/// keys, Enter/Esc. Pinned to the bottom of the tab's terminal; Claude keeps
+/// running underneath, so Cancel is instant. Keys are taken with a window
+/// key monitor (only while open, only while this tab has focus) because cmux
+/// keeps returning first-responder status to the terminal surface.
 @MainActor
 final class ClaudeResumeChoiceView: NSView {
     private let options: [(ClaudeResumeElsewherePrompt.Choice?, String)]
@@ -369,15 +381,22 @@ final class ClaudeResumeChoiceView: NSView {
     private let font: NSFont
     private let foreground: NSColor
     private let background: NSColor
-    private let accent: NSColor
+    private let accent = NSColor(srgbRed: 0.34, green: 0.41, blue: 0.97, alpha: 1) // Claude Code's selection blue
     private var finished = false
+    private var keyMonitor: Any?
 
-    init(sessionDirectory: String, currentDirectory: String, onFinish: @escaping (ClaudeResumeElsewherePrompt.Choice?) -> Void) {
+    init(
+        sessionDirectory: String,
+        currentDirectory: String,
+        terminalFont: NSFont?,
+        onFinish: @escaping (ClaudeResumeElsewherePrompt.Choice?) -> Void
+    ) {
         let config = GhosttyConfig.load()
-        font = NSFont(name: config.fontFamily, size: config.fontSize) ?? .monospacedSystemFont(ofSize: config.fontSize, weight: .regular)
+        font = terminalFont
+            ?? NSFont(name: config.fontFamily, size: config.fontSize)
+            ?? .monospacedSystemFont(ofSize: config.fontSize, weight: .regular)
         foreground = GhosttyApp.shared.defaultForegroundColor
         background = GhosttyApp.shared.defaultBackgroundColor.withAlphaComponent(1)
-        accent = config.palette[4] ?? .systemBlue
         options = [
             (.sessionDirectory, String(localized: "claudeResumeElsewhere.useSessionDirectory", defaultValue: "Open in Chat's Directory")),
             (.currentDirectory, String(localized: "claudeResumeElsewhere.useCurrentDirectory", defaultValue: "Move Chat Here")),
@@ -394,7 +413,6 @@ final class ClaudeResumeChoiceView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     func mount(in host: NSView) {
@@ -404,12 +422,24 @@ final class ClaudeResumeChoiceView: NSView {
             trailingAnchor.constraint(equalTo: host.trailingAnchor),
             bottomAnchor.constraint(equalTo: host.bottomAnchor),
         ])
-        window?.makeFirstResponder(self)
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, !self.finished, self.ownsKeyEvent(event) else { return event }
+            self.handleKey(event)
+            return nil
+        }
     }
 
-    private func label(_ text: String, color: NSColor, bold: Bool = false) -> NSTextField {
+    /// Only intercept keys typed into this tab, and never Cmd shortcuts.
+    private func ownsKeyEvent(_ event: NSEvent) -> Bool {
+        guard let window, event.window === window, let host = superview else { return false }
+        if event.modifierFlags.contains(.command) { return false }
+        guard let responder = window.firstResponder as? NSView else { return false }
+        return responder === self || responder.isDescendant(of: host)
+    }
+
+    private func label(_ text: String, color: NSColor, traits: NSFontTraitMask = []) -> NSTextField {
         let field = NSTextField(labelWithString: text)
-        field.font = bold ? NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) : font
+        field.font = traits.isEmpty ? font : NSFontManager.shared.convert(font, toHaveTrait: traits)
         field.textColor = color
         field.lineBreakMode = .byTruncatingMiddle
         field.maximumNumberOfLines = 1
@@ -418,26 +448,29 @@ final class ClaudeResumeChoiceView: NSView {
 
     private func build(sessionDirectory: String, currentDirectory: String) {
         let dim = foreground.withAlphaComponent(0.55)
+        let lineHeight = ceil(font.ascender - font.descender + font.leading)
         let rule = NSBox()
         rule.boxType = .custom
         rule.borderWidth = 0
-        rule.fillColor = foreground.withAlphaComponent(0.25)
+        rule.fillColor = accent
         rule.translatesAutoresizingMaskIntoConstraints = false
-        rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        rule.heightAnchor.constraint(equalToConstant: 2).isActive = true
 
-        let title = label(String(localized: "claudeResumeElsewhere.title", defaultValue: "Resume Chat From Another Directory?"), color: foreground, bold: true)
+        let title = label(String(localized: "claudeResumeElsewhere.title", defaultValue: "Resume Chat From Another Directory?"), color: accent, traits: .boldFontMask)
         let chatLine = label(String(localized: "claudeResumeElsewhere.chatDirectoryLabel", defaultValue: "Chat") + "  " + sessionDirectory, color: dim)
         let hereLine = label(String(localized: "claudeResumeElsewhere.currentDirectoryLabel", defaultValue: "Here") + "  " + currentDirectory, color: dim)
         optionLabels = options.map { _ in label("", color: foreground) }
-        let hint = label(String(localized: "claudeResumeElsewhere.keyHint", defaultValue: "Enter to confirm · Esc to cancel"), color: dim)
+        let hint = label(String(localized: "claudeResumeElsewhere.keyHint", defaultValue: "Enter to confirm · Esc to cancel"), color: dim, traits: .italicFontMask)
 
         let stack = NSStackView(views: [title, chatLine, hereLine] + optionLabels + [hint])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 2
-        stack.setCustomSpacing(8, after: hereLine)
-        if let last = optionLabels.last { stack.setCustomSpacing(8, after: last) }
-        stack.edgeInsets = NSEdgeInsets(top: 8, left: 14, bottom: 10, right: 14)
+        stack.spacing = 0
+        stack.setCustomSpacing(lineHeight * 0.5, after: title)
+        stack.setCustomSpacing(lineHeight, after: hereLine)
+        if let last = optionLabels.last { stack.setCustomSpacing(lineHeight, after: last) }
+        let inset = font.maximumAdvancement.width * 2
+        stack.edgeInsets = NSEdgeInsets(top: lineHeight * 0.5, left: inset, bottom: lineHeight * 0.5, right: inset)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(rule)
         addSubview(stack)
@@ -456,33 +489,40 @@ final class ClaudeResumeChoiceView: NSView {
     private func refreshOptions() {
         for (index, field) in optionLabels.enumerated() {
             let selected = index == selectedIndex
-            let marker = selected ? "\u{276F} " : "  "
-            field.stringValue = "\(marker)\(index + 1). \(options[index].1)"
+            field.stringValue = "\(selected ? "\u{276F}" : " ") \(index + 1). \(options[index].1)"
             field.textColor = selected ? accent : foreground
         }
+    }
+
+    private func move(_ delta: Int) {
+        selectedIndex = (selectedIndex + delta + options.count) % options.count
+        refreshOptions()
     }
 
     private func finish(_ choice: ClaudeResumeElsewherePrompt.Choice?) {
         guard !finished else { return }
         finished = true
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
         removeFromSuperview()
         onFinish(choice)
     }
 
-    override func keyDown(with event: NSEvent) {
+    private func handleKey(_ event: NSEvent) {
         switch event.keyCode {
-        case 126: selectedIndex = (selectedIndex + options.count - 1) % options.count; refreshOptions(); return // up
-        case 125: selectedIndex = (selectedIndex + 1) % options.count; refreshOptions(); return // down
+        case 126: move(-1); return // up
+        case 125: move(1); return // down
         case 36, 76: finish(options[selectedIndex].0); return // return, enter
         case 53: finish(nil); return // escape
         default: break
         }
+        if event.modifierFlags.contains(.control), event.charactersIgnoringModifiers == "c" { finish(nil); return }
         switch event.charactersIgnoringModifiers {
-        case "k": selectedIndex = (selectedIndex + options.count - 1) % options.count; refreshOptions()
-        case "j": selectedIndex = (selectedIndex + 1) % options.count; refreshOptions()
+        case "k": move(-1)
+        case "j": move(1)
         case "1", "2", "3":
             if let n = Int(event.charactersIgnoringModifiers ?? ""), n >= 1, n <= options.count { finish(options[n - 1].0) }
-        default: break
+        default: break // swallow other keys while the picker is open
         }
     }
 
@@ -492,15 +532,11 @@ final class ClaudeResumeChoiceView: NSView {
             finish(options[index].0)
             return
         }
-        window?.makeFirstResponder(self)
     }
 
-    override func resignFirstResponder() -> Bool {
-        // Clicking back into the terminal dismisses the picker like Esc.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, !self.finished, self.window?.firstResponder !== self else { return }
-            self.finish(nil)
-        }
-        return true
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // Tab closed or moved away mid-choice: treat as cancel.
+        if window == nil, !finished { finish(nil) }
     }
 }

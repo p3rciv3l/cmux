@@ -22049,7 +22049,59 @@ struct CMUXCLI {
             }
         }
 
+        /// Opens the fork's tab beside its parent and gives the fork its own
+        /// session record (never the hook's environment tab, which belongs to
+        /// whichever tab spawned Claude's daemon).
+        func routeBackgroundFork(_ fork: ClaudeBackgroundFork) {
+            var owner: (workspaceId: String, surfaceId: String)?
+            if let parent = fork.parent {
+                var params: [String: Any] = [
+                    "workspace_id": parent.workspaceId,
+                    "parent_surface_id": parent.surfaceId,
+                    "session_id": fork.sessionId,
+                ]
+                if let cwd = parsedInput.cwd { params["cwd"] = cwd }
+                if let prompt = fork.prompt { params["prompt"] = prompt }
+                do {
+                    let response = try client.sendV2(method: "claude.fork_opened", params: params)
+                    if let surface = response["surface_id"] as? String,
+                       let workspace = response["workspace_id"] as? String {
+                        owner = (workspace, surface)
+                    }
+                    ClaudeBackgroundFork.debugLog("fork session=\(fork.sessionId.prefix(8)) opened tab=\(owner?.surfaceId.prefix(8) ?? "nil")")
+                } catch {
+                    ClaudeBackgroundFork.debugLog("fork session=\(fork.sessionId.prefix(8)) rpc failed error=\(error)")
+                }
+            }
+            // Last resort keeps the fork's own record on the hook's tab so a later
+            // SessionEnd resolves to the fork, never to that tab's own session.
+            let fallbackOwner = fork.parent.map { ($0.workspaceId, $0.surfaceId) }
+                ?? workspaceArg.flatMap { ws in surfaceArg.map { (ws, $0) } }
+            if let (workspaceId, surfaceId) = owner ?? fallbackOwner {
+                try? sessionStore.upsert(
+                    sessionId: fork.sessionId,
+                    workspaceId: workspaceId,
+                    surfaceId: surfaceId,
+                    cwd: parsedInput.cwd,
+                    transcriptPath: parsedInput.transcriptPath,
+                    isRestorable: false,
+                    agentLifecycle: .running
+                )
+            }
+        }
+
         switch subcommand {
+        case "fork-route":
+            // Detached follow-up for a background fork whose lineage was not
+            // on disk yet when its SessionStart hook ran.
+            if let inputPath = ProcessInfo.processInfo.environment["CMUX_CLAUDE_FORK_ROUTE_INPUT"] {
+                try? FileManager.default.removeItem(atPath: inputPath)
+            }
+            if let fork = ClaudeBackgroundFork.detect(parsedInput: parsedInput, sessionStore: sessionStore, transcriptWait: 30) {
+                routeBackgroundFork(fork)
+            }
+            print("OK")
+
         case "session-start", "active":
             telemetry.breadcrumb("claude-hook.session-start")
             // `/fork` inside Claude Code copies the conversation into a background
@@ -22057,45 +22109,14 @@ struct CMUXCLI {
             // daemon's environment (some other tab), so route by transcript
             // lineage instead: open the fork in a new tab next to its parent.
             if subcommand == "session-start",
-               let fork = ClaudeBackgroundFork.detect(parsedInput: parsedInput, sessionStore: sessionStore) {
-                var owner: (workspaceId: String, surfaceId: String)?
-                if let parent = fork.parent {
-                    var params: [String: Any] = [
-                        "workspace_id": parent.workspaceId,
-                        "parent_surface_id": parent.surfaceId,
-                        "session_id": fork.sessionId,
-                    ]
-                    if let cwd = parsedInput.cwd { params["cwd"] = cwd }
-                    if let prompt = fork.prompt { params["prompt"] = prompt }
-                    do {
-                        let response = try client.sendV2(method: "claude.fork_opened", params: params)
-                        if let surface = response["surface_id"] as? String,
-                           let workspace = response["workspace_id"] as? String {
-                            owner = (workspace, surface)
-                        }
-                        ClaudeBackgroundFork.debugLog("fork session=\(fork.sessionId.prefix(8)) opened tab=\(owner?.surfaceId.prefix(8) ?? "nil")")
-                    } catch {
-                        ClaudeBackgroundFork.debugLog("fork session=\(fork.sessionId.prefix(8)) rpc failed error=\(error)")
-                    }
-                }
-                // Never run the normal SessionStart path for a background fork:
-                // this hook's environment belongs to whichever tab spawned
-                // Claude's daemon, and binding the fork there hijacks that tab's
-                // resume target. Give the fork its own record (its tab when one
-                // opened) so later hooks, including SessionEnd's surface
-                // fallback, never resolve to the parent's session.
-                let fallbackOwner = fork.parent.map { ($0.workspaceId, $0.surfaceId) }
-                    ?? workspaceArg.flatMap { ws in surfaceArg.map { (ws, $0) } }
-                if let (workspaceId, surfaceId) = owner ?? fallbackOwner {
-                    try? sessionStore.upsert(
-                        sessionId: fork.sessionId,
-                        workspaceId: workspaceId,
-                        surfaceId: surfaceId,
-                        cwd: parsedInput.cwd,
-                        transcriptPath: parsedInput.transcriptPath,
-                        isRestorable: false,
-                        agentLifecycle: .running
-                    )
+               (parsedInput.rawObject?["source"] as? String) == "fork",
+               ClaudeBackgroundFork.isRunningInBackgroundHost() {
+                // Never block the fork: route now if lineage is already on disk,
+                // otherwise hand off to a detached router and return.
+                if let fork = ClaudeBackgroundFork.detect(parsedInput: parsedInput, sessionStore: sessionStore, transcriptWait: 0.8) {
+                    routeBackgroundFork(fork)
+                } else {
+                    ClaudeBackgroundFork.spawnDetachedRouter(rawInput: rawInput)
                 }
                 print("OK")
                 break
@@ -33086,8 +33107,9 @@ private struct ClaudeBackgroundFork {
             debugLog("fork missing session_id/transcript_path")
             return nil
         }
-        guard let lineage = derivedFrom(transcriptPath: transcriptPath, wait: transcriptWait) else {
-            debugLog("fork session=\(sessionId.prefix(8)) no derived-from after \(Date().timeIntervalSince(started))s")
+        guard let lineage = derivedFrom(transcriptPath: transcriptPath, sessionId: sessionId, wait: transcriptWait) else {
+            let size = (try? FileManager.default.attributesOfItem(atPath: transcriptPath)[.size] as? Int) ?? -1
+            debugLog("fork session=\(sessionId.prefix(8)) no derived-from after \(String(format: "%.2f", Date().timeIntervalSince(started)))s path=\(transcriptPath) size=\(size)")
             return nil
         }
         guard lineage.via == "background" else {
@@ -33161,6 +33183,50 @@ private struct ClaudeBackgroundFork {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// True when this hook runs inside Claude Code's background-session host
+    /// (`claude bg-spare` / `bg-pty-host` / `daemon run`), i.e. a `/fork`.
+    static func isRunningInBackgroundHost() -> Bool {
+        var pid = getppid()
+        for _ in 0..<6 {
+            guard pid > 1, let line = runPS(["-o", "ppid=,command=", "-p", String(pid)])?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !line.isEmpty else { return false }
+            if line.contains("bg-spare") || line.contains("bg-pty-host") || line.contains(" daemon run") { return true }
+            guard let next = Int32(line.split(separator: " ").first ?? "") else { return false }
+            pid = next
+        }
+        return false
+    }
+
+    /// Re-runs this CLI as `hooks claude fork-route` in its own session so it
+    /// outlives the hook, with the hook payload on stdin.
+    static func spawnDetachedRouter(rawInput: String) {
+        guard let executable = Bundle.main.executablePath else { return }
+        let inputPath = (NSTemporaryDirectory() as NSString).appendingPathComponent("cmux-fork-route-\(UUID().uuidString).json")
+        guard FileManager.default.createFile(atPath: inputPath, contents: Data(rawInput.utf8)) else { return }
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        posix_spawn_file_actions_addopen(&actions, 0, inputPath, O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
+        var environment = ProcessInfo.processInfo.environment
+        environment["CMUX_CLAUDE_FORK_ROUTE_INPUT"] = inputPath
+        let envStrings = environment.map { "\($0.key)=\($0.value)" }
+        let argStrings = [executable, "hooks", "claude", "fork-route"]
+        var argv: [UnsafeMutablePointer<CChar>?] = argStrings.map { strdup($0) } + [nil]
+        var envp: [UnsafeMutablePointer<CChar>?] = envStrings.map { strdup($0) } + [nil]
+        var pid: pid_t = 0
+        let status = posix_spawn(&pid, executable, &actions, &attributes, &argv, &envp)
+        argv.forEach { free($0) }
+        envp.forEach { free($0) }
+        posix_spawn_file_actions_destroy(&actions)
+        posix_spawnattr_destroy(&attributes)
+        debugLog("fork lineage not on disk yet; detached router pid=\(pid) status=\(status)")
+        if status != 0 { try? FileManager.default.removeItem(atPath: inputPath) }
+    }
+
     /// Trace for fork routing decisions (only written for `source: "fork"` hooks).
     /// Override the location with CMUX_CLAUDE_FORK_DEBUG_LOG; set it to "off" to disable.
     static func debugLog(_ message: String) {
@@ -33179,10 +33245,22 @@ private struct ClaudeBackgroundFork {
 
     /// Reads the fork transcript's `derived-from` record, written as one of
     /// the first lines. The hook can fire before it is flushed, so poll briefly.
-    static func derivedFrom(transcriptPath: String, wait: TimeInterval) -> (parentSessionId: String, via: String?)? {
+    static func derivedFrom(transcriptPath: String, sessionId: String, wait: TimeInterval) -> (parentSessionId: String, via: String?)? {
         let deadline = Date().addingTimeInterval(wait)
+        let projectsRoot = URL(fileURLWithPath: transcriptPath).deletingLastPathComponent().deletingLastPathComponent()
+        var iteration = 0
         repeat {
-            if let head = readHead(path: transcriptPath, maxBytes: 64 * 1024) {
+            var candidates = [transcriptPath]
+            // The reported path can lag the real transcript; every ~0.5s also
+            // look for <projects>/<any project>/<session id>.jsonl.
+            if iteration % 10 == 5, let projects = try? FileManager.default.contentsOfDirectory(atPath: projectsRoot.path) {
+                for project in projects {
+                    let candidate = projectsRoot.appendingPathComponent(project).appendingPathComponent("\(sessionId).jsonl").path
+                    if candidate != transcriptPath, FileManager.default.fileExists(atPath: candidate) { candidates.append(candidate) }
+                }
+            }
+            iteration += 1
+            for path in candidates { if let head = readHead(path: path, maxBytes: 64 * 1024) {
                 for line in head.split(separator: "\n") where line.contains("\"derived-from\"") {
                     guard let data = line.data(using: .utf8),
                           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -33192,8 +33270,8 @@ private struct ClaudeBackgroundFork {
                           let parentId = first["id"] as? String else { continue }
                     return (parentId, first["via"] as? String)
                 }
-            }
-            Thread.sleep(forTimeInterval: 0.1)
+            } }
+            Thread.sleep(forTimeInterval: 0.05)
         } while Date() < deadline
         return nil
     }

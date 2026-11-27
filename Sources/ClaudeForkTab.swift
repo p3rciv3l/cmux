@@ -91,6 +91,8 @@ enum ClaudeForkTab {
             "--model", "haiku",
             "--no-session-persistence",
             "--settings", #"{"disableAllHooks":true}"#,
+            // Skip MCP servers: naming needs none, and starting them costs ~1s.
+            "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#,
             "--tools", "",
         ]
         process.environment = environment

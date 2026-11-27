@@ -166,39 +166,12 @@ enum ClaudeResumeElsewherePrompt {
 #if DEBUG
         cmuxDebugLog("claude.resume_elsewhere.present session=\(request.sessionId.prefix(8)) from=\(request.sessionDirectory) here=\(currentDirectory)")
 #endif
-
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = String(
-            localized: "claudeResumeElsewhere.title",
-            defaultValue: "Resume Chat From Another Directory?"
-        )
-        let format = String(
-            localized: "claudeResumeElsewhere.message",
-            defaultValue: "This chat was started in:\n%@\n\nThis tab is in:\n%@"
-        )
-        alert.informativeText = String(format: format, request.sessionDirectory, currentDirectory)
-        alert.addButton(withTitle: String(
-            localized: "claudeResumeElsewhere.useSessionDirectory",
-            defaultValue: "Open in Chat's Directory"
-        ))
-        alert.addButton(withTitle: String(
-            localized: "claudeResumeElsewhere.useCurrentDirectory",
-            defaultValue: "Move Chat Here"
-        ))
-        let cancel = alert.addButton(withTitle: String(localized: "common.cancel", defaultValue: "Cancel"))
-        cancel.keyEquivalent = "\u{1b}"
-
         weak var weakPanel = panel
-        let completion: (NSApplication.ModalResponse) -> Void = { response in
+        let finish: (Choice?) -> Void = { choice in
             presentingPanelIds.remove(panelId)
-            let choice: Choice
-            switch response {
-            case .alertFirstButtonReturn: choice = .sessionDirectory
-            case .alertSecondButtonReturn: choice = .currentDirectory
-            default: return
-            }
             guard let panel = weakPanel else { return }
+            panel.focus()
+            guard let choice else { return }
             perform(
                 choice: choice,
                 request: request,
@@ -208,23 +181,38 @@ enum ClaudeResumeElsewherePrompt {
             )
         }
 
-        // Never use runModal: it blocks the main thread, which also stalls every
-        // socket command (v2MainSync). Portal-hosted terminals can report a nil
-        // window, and a backgrounded app has no key/main window, so fall back to
-        // any visible window that can host a sheet.
-        let window = panel.hostedView.window
-            ?? NSApp.keyWindow
-            ?? NSApp.mainWindow
-            ?? NSApp.windows.first { $0.isVisible && $0.canBecomeMain && $0.attachedSheet == nil }
-        guard let window else {
-            presentingPanelIds.remove(panelId)
-            NSLog("claude.resume_elsewhere: no window to present the prompt on")
-            NSSound.beep()
+        let host = panel.hostedView
+        guard host.window != nil else {
+            presentFallbackAlert(request: request, currentDirectory: currentDirectory, finish: finish)
             return
         }
-        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
-        window.makeKeyAndOrderFront(nil)
-        alert.beginSheetModal(for: window, completionHandler: completion)
+        let picker = ClaudeResumeChoiceView(
+            sessionDirectory: request.sessionDirectory,
+            currentDirectory: currentDirectory,
+            onFinish: finish
+        )
+        picker.mount(in: host)
+    }
+
+    /// Used only when the tab isn't on screen (no window to draw into).
+    private static func presentFallbackAlert(
+        request: ClaudeResumeElsewhereRequest,
+        currentDirectory: String,
+        finish: @escaping (Choice?) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = String(localized: "claudeResumeElsewhere.title", defaultValue: "Resume Chat From Another Directory?")
+        let format = String(localized: "claudeResumeElsewhere.message", defaultValue: "This chat was started in:\n%@\n\nThis tab is in:\n%@")
+        alert.informativeText = String(format: format, request.sessionDirectory, currentDirectory)
+        alert.addButton(withTitle: String(localized: "claudeResumeElsewhere.useSessionDirectory", defaultValue: "Open in Chat's Directory"))
+        alert.addButton(withTitle: String(localized: "claudeResumeElsewhere.useCurrentDirectory", defaultValue: "Move Chat Here"))
+        alert.addButton(withTitle: String(localized: "common.cancel", defaultValue: "Cancel")).keyEquivalent = "\u{1b}"
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: finish(.sessionDirectory)
+        case .alertSecondButtonReturn: finish(.currentDirectory)
+        default: finish(nil)
+        }
     }
 
     static func perform(
@@ -365,5 +353,154 @@ extension TerminalController {
             result = .ok(["shown": true, "session_id": request.sessionId])
         }
         return result
+    }
+}
+
+
+/// In-terminal picker styled like Claude Code's own selectors: terminal font
+/// and colors, a `❯` marker, number keys, Enter/Esc. Pinned to the bottom of
+/// the tab's terminal; Claude keeps running underneath, so Cancel is instant.
+@MainActor
+final class ClaudeResumeChoiceView: NSView {
+    private let options: [(ClaudeResumeElsewherePrompt.Choice?, String)]
+    private let onFinish: (ClaudeResumeElsewherePrompt.Choice?) -> Void
+    private var selectedIndex = 0
+    private var optionLabels: [NSTextField] = []
+    private let font: NSFont
+    private let foreground: NSColor
+    private let background: NSColor
+    private let accent: NSColor
+    private var finished = false
+
+    init(sessionDirectory: String, currentDirectory: String, onFinish: @escaping (ClaudeResumeElsewherePrompt.Choice?) -> Void) {
+        let config = GhosttyConfig.load()
+        font = NSFont(name: config.fontFamily, size: config.fontSize) ?? .monospacedSystemFont(ofSize: config.fontSize, weight: .regular)
+        foreground = GhosttyApp.shared.defaultForegroundColor
+        background = GhosttyApp.shared.defaultBackgroundColor.withAlphaComponent(1)
+        accent = config.palette[4] ?? .systemBlue
+        options = [
+            (.sessionDirectory, String(localized: "claudeResumeElsewhere.useSessionDirectory", defaultValue: "Open in Chat's Directory")),
+            (.currentDirectory, String(localized: "claudeResumeElsewhere.useCurrentDirectory", defaultValue: "Move Chat Here")),
+            (nil, String(localized: "common.cancel", defaultValue: "Cancel")),
+        ]
+        self.onFinish = onFinish
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = background.cgColor
+        translatesAutoresizingMaskIntoConstraints = false
+        build(sessionDirectory: sessionDirectory, currentDirectory: currentDirectory)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func mount(in host: NSView) {
+        host.addSubview(self, positioned: .above, relativeTo: nil)
+        NSLayoutConstraint.activate([
+            leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            bottomAnchor.constraint(equalTo: host.bottomAnchor),
+        ])
+        window?.makeFirstResponder(self)
+    }
+
+    private func label(_ text: String, color: NSColor, bold: Bool = false) -> NSTextField {
+        let field = NSTextField(labelWithString: text)
+        field.font = bold ? NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) : font
+        field.textColor = color
+        field.lineBreakMode = .byTruncatingMiddle
+        field.maximumNumberOfLines = 1
+        return field
+    }
+
+    private func build(sessionDirectory: String, currentDirectory: String) {
+        let dim = foreground.withAlphaComponent(0.55)
+        let rule = NSBox()
+        rule.boxType = .custom
+        rule.borderWidth = 0
+        rule.fillColor = foreground.withAlphaComponent(0.25)
+        rule.translatesAutoresizingMaskIntoConstraints = false
+        rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
+
+        let title = label(String(localized: "claudeResumeElsewhere.title", defaultValue: "Resume Chat From Another Directory?"), color: foreground, bold: true)
+        let chatLine = label(String(localized: "claudeResumeElsewhere.chatDirectoryLabel", defaultValue: "Chat") + "  " + sessionDirectory, color: dim)
+        let hereLine = label(String(localized: "claudeResumeElsewhere.currentDirectoryLabel", defaultValue: "Here") + "  " + currentDirectory, color: dim)
+        optionLabels = options.map { _ in label("", color: foreground) }
+        let hint = label(String(localized: "claudeResumeElsewhere.keyHint", defaultValue: "Enter to confirm · Esc to cancel"), color: dim)
+
+        let stack = NSStackView(views: [title, chatLine, hereLine] + optionLabels + [hint])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 2
+        stack.setCustomSpacing(8, after: hereLine)
+        if let last = optionLabels.last { stack.setCustomSpacing(8, after: last) }
+        stack.edgeInsets = NSEdgeInsets(top: 8, left: 14, bottom: 10, right: 14)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(rule)
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            rule.topAnchor.constraint(equalTo: topAnchor),
+            rule.leadingAnchor.constraint(equalTo: leadingAnchor),
+            rule.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: rule.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        refreshOptions()
+    }
+
+    private func refreshOptions() {
+        for (index, field) in optionLabels.enumerated() {
+            let selected = index == selectedIndex
+            let marker = selected ? "\u{276F} " : "  "
+            field.stringValue = "\(marker)\(index + 1). \(options[index].1)"
+            field.textColor = selected ? accent : foreground
+        }
+    }
+
+    private func finish(_ choice: ClaudeResumeElsewherePrompt.Choice?) {
+        guard !finished else { return }
+        finished = true
+        removeFromSuperview()
+        onFinish(choice)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 126: selectedIndex = (selectedIndex + options.count - 1) % options.count; refreshOptions(); return // up
+        case 125: selectedIndex = (selectedIndex + 1) % options.count; refreshOptions(); return // down
+        case 36, 76: finish(options[selectedIndex].0); return // return, enter
+        case 53: finish(nil); return // escape
+        default: break
+        }
+        switch event.charactersIgnoringModifiers {
+        case "k": selectedIndex = (selectedIndex + options.count - 1) % options.count; refreshOptions()
+        case "j": selectedIndex = (selectedIndex + 1) % options.count; refreshOptions()
+        case "1", "2", "3":
+            if let n = Int(event.charactersIgnoringModifiers ?? ""), n >= 1, n <= options.count { finish(options[n - 1].0) }
+        default: break
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        for (index, field) in optionLabels.enumerated() where field.convert(field.bounds, to: self).contains(point) {
+            finish(options[index].0)
+            return
+        }
+        window?.makeFirstResponder(self)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        // Clicking back into the terminal dismisses the picker like Esc.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.finished, self.window?.firstResponder !== self else { return }
+            self.finish(nil)
+        }
+        return true
     }
 }

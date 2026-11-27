@@ -140,7 +140,11 @@ extension TerminalController {
 
         var result: V2CallResult = .err(code: "internal_error", message: "Failed to open fork tab", data: nil)
         v2MainSync {
-            guard let ws = v2ResolveWorkspace(params: params, tabManager: tabManager) else {
+            // The parent's tab may have moved to another workspace since its
+            // Claude started; find it by surface id, preferring the given workspace.
+            let preferred = v2UUID(params, "workspace_id")
+            let located = AppDelegate.shared?.workspaceContainingPanel(panelId: parentSurfaceId, preferredWorkspaceId: preferred)?.workspace
+            guard let ws = located ?? v2ResolveWorkspace(params: params, tabManager: tabManager) else {
                 result = .err(code: "not_found", message: "Workspace not found", data: nil)
                 return
             }

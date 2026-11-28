@@ -183,9 +183,15 @@ struct WorkspaceContentView: View {
     static func panelVisibleInUI(
         isWorkspaceVisible: Bool,
         isSelectedInPane: Bool,
-        isFocused: Bool
+        isFocused: Bool,
+        isHiddenByPaneZoom: Bool = false
     ) -> Bool {
         guard isWorkspaceVisible else { return false }
+        // Bonsplit zoom keeps sibling panes mounted and only hides their split
+        // containers. Portal-hosted terminals live outside those containers, so
+        // they must be marked invisible here or they keep drawing over the
+        // zoomed pane (the portal treats a hidden anchor as transient).
+        guard !isHiddenByPaneZoom else { return false }
         // During pane/tab reparenting, Bonsplit can transiently report selected=false
         // for the currently focused panel. Keep focused content visible to avoid blank frames.
         return isSelectedInPane || isFocused
@@ -295,10 +301,13 @@ struct WorkspaceContentView: View {
                     isFocusedInPane: context.isFocused,
                     isGloballyFocused: workspace.focusedPanelId == panel.id
                 )
+                // Read inside the pane's body so zoom toggles re-evaluate it.
+                let zoomedPaneId = workspace.bonsplitController.zoomedPaneId
                 let isVisibleInUI = Self.panelVisibleInUI(
                     isWorkspaceVisible: isWorkspaceVisible,
                     isSelectedInPane: isSelectedInPane,
-                    isFocused: isFocused
+                    isFocused: isFocused,
+                    isHiddenByPaneZoom: zoomedPaneId != nil && zoomedPaneId != paneId
                 )
                 let showsNotificationRing = unreadPanelIds.contains(panel.id)
                 PanelContentView(

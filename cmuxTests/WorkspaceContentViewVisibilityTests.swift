@@ -77,6 +77,17 @@ final class WorkspaceContentViewVisibilityTests: XCTestCase {
         )
     }
 
+    func testPanelVisibleInUIReturnsFalseForPaneHiddenByZoom() {
+        XCTAssertFalse(
+            WorkspaceContentView.panelVisibleInUI(
+                isWorkspaceVisible: true,
+                isSelectedInPane: true,
+                isFocused: true,
+                isHiddenByPaneZoom: true
+            )
+        )
+    }
+
     func testTmuxWorkspacePaneOverlayRectReturnsMatchingPaneFrame() {
         let paneID = PaneID(id: UUID())
         let snapshot = LayoutSnapshot(

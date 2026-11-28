@@ -41,20 +41,26 @@ extension AppDelegate {
     @discardableResult
     func performMoveFocusedSurfaceShortcut(direction: SplitDirection, preferredWindow: NSWindow? = nil) -> Bool {
         let targetWindow = preferredWindow ?? NSApp.keyWindow ?? NSApp.mainWindow
-        let targetTabManager = synchronizeActiveMainWindowContext(preferredWindow: targetWindow)
-        guard let targetTabManager,
-              let workspace = targetTabManager.selectedWorkspace,
+        guard let targetTabManager = synchronizeActiveMainWindowContext(preferredWindow: targetWindow) else {
+            return false
+        }
+        return moveFocusedSurface(in: targetTabManager, direction: direction)
+    }
+
+    /// Moves the focused surface of `tabManager`'s selected workspace toward
+    /// `direction` (into the neighbor pane, or a new split at the edge).
+    @discardableResult
+    func moveFocusedSurface(in tabManager: TabManager, direction: SplitDirection) -> Bool {
+        guard let workspace = tabManager.selectedWorkspace,
               let panelId = workspace.focusedPanelId else {
             return false
         }
-
         if shouldSuppressSplitShortcutForTransientTerminalFocusState(
             direction: direction,
-            tabManager: targetTabManager
+            tabManager: tabManager
         ) {
             return true
         }
-
         return moveSurfaceToNeighborOrSplit(
             panelId: panelId,
             workspace: workspace,

@@ -13501,62 +13501,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return true
         }
 
-        if matchConfiguredDirectionalShortcut(
+        for (action, direction, arrowGlyph, arrowKeyCode): (KeyboardShortcutSettings.Action, SplitDirection, String, UInt16) in [
+            (.moveTabLeft, .left, "←", 123),
+            (.moveTabRight, .right, "→", 124),
+            (.moveTabUp, .up, "↑", 126),
+            (.moveTabDown, .down, "↓", 125),
+        ] where matchConfiguredDirectionalShortcut(
             event: event,
-            action: .moveTabLeft,
-            arrowGlyph: "←",
-            arrowKeyCode: 123
+            action: action,
+            arrowGlyph: arrowGlyph,
+            arrowKeyCode: arrowKeyCode
         ) {
 #if DEBUG
-            cmuxDebugLog("shortcut.action name=moveTabLeft \(debugShortcutRouteSnapshot(event: event))")
+            cmuxDebugLog("shortcut.action name=\(action.rawValue) \(debugShortcutRouteSnapshot(event: event))")
 #endif
             _ = performMoveFocusedSurfaceShortcut(
-                direction: .left,
-                preferredWindow: event.window ?? NSApp.keyWindow ?? NSApp.mainWindow
-            )
-            return true
-        }
-        if matchConfiguredDirectionalShortcut(
-            event: event,
-            action: .moveTabRight,
-            arrowGlyph: "→",
-            arrowKeyCode: 124
-        ) {
-#if DEBUG
-            cmuxDebugLog("shortcut.action name=moveTabRight \(debugShortcutRouteSnapshot(event: event))")
-#endif
-            _ = performMoveFocusedSurfaceShortcut(
-                direction: .right,
-                preferredWindow: event.window ?? NSApp.keyWindow ?? NSApp.mainWindow
-            )
-            return true
-        }
-        if matchConfiguredDirectionalShortcut(
-            event: event,
-            action: .moveTabUp,
-            arrowGlyph: "↑",
-            arrowKeyCode: 126
-        ) {
-#if DEBUG
-            cmuxDebugLog("shortcut.action name=moveTabUp \(debugShortcutRouteSnapshot(event: event))")
-#endif
-            _ = performMoveFocusedSurfaceShortcut(
-                direction: .up,
-                preferredWindow: event.window ?? NSApp.keyWindow ?? NSApp.mainWindow
-            )
-            return true
-        }
-        if matchConfiguredDirectionalShortcut(
-            event: event,
-            action: .moveTabDown,
-            arrowGlyph: "↓",
-            arrowKeyCode: 125
-        ) {
-#if DEBUG
-            cmuxDebugLog("shortcut.action name=moveTabDown \(debugShortcutRouteSnapshot(event: event))")
-#endif
-            _ = performMoveFocusedSurfaceShortcut(
-                direction: .down,
+                direction: direction,
                 preferredWindow: event.window ?? NSApp.keyWindow ?? NSApp.mainWindow
             )
             return true
@@ -15239,23 +15199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         onCloudVMCompletion: ((CloudVMActionLauncher.Completion) -> Void)? = nil
     ) -> Bool {
         func executeMoveFocusedSurface(_ direction: SplitDirection) -> Bool {
-            guard let workspace = context.tabManager.selectedWorkspace,
-                  let panelId = workspace.focusedPanelId else {
-                return false
-            }
-            if shouldSuppressSplitShortcutForTransientTerminalFocusState(
-                direction: direction,
-                tabManager: context.tabManager
-            ) {
-                return true
-            }
-            let didMove = moveSurfaceToNeighborOrSplit(
-                panelId: panelId,
-                workspace: workspace,
-                direction: direction,
-                focus: true,
-                focusWindow: false
-            )
+            let didMove = moveFocusedSurface(in: context.tabManager, direction: direction)
             if didMove { onExecuted?() }
             return didMove
         }

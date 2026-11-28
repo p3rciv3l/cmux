@@ -6535,17 +6535,42 @@ struct ContentView: View {
             return CmuxSurfaceTabBarBuiltInAction.splitRight.configID
         case "palette.terminalSplitDown":
             return CmuxSurfaceTabBarBuiltInAction.splitDown.configID
-        case "palette.moveTabLeft":
-            return CmuxSurfaceTabBarBuiltInAction.moveTabLeft.configID
-        case "palette.moveTabRight":
-            return CmuxSurfaceTabBarBuiltInAction.moveTabRight.configID
-        case "palette.moveTabUp":
-            return CmuxSurfaceTabBarBuiltInAction.moveTabUp.configID
-        case "palette.moveTabDown":
-            return CmuxSurfaceTabBarBuiltInAction.moveTabDown.configID
         default:
-            return nil
+            return Self.commandPaletteMoveTabCommands.first { $0.commandId == commandId }?.action.configID
         }
+    }
+
+    private struct CommandPaletteMoveTabCommand {
+        let commandId: String
+        let title: String
+        let keyword: String
+        let action: CmuxSurfaceTabBarBuiltInAction
+        let direction: SplitDirection
+    }
+
+    private static var commandPaletteMoveTabCommands: [CommandPaletteMoveTabCommand] {
+        [
+            CommandPaletteMoveTabCommand(
+                commandId: "palette.moveTabLeft",
+                title: String(localized: "command.moveTabLeft.title", defaultValue: "Move Tab Left"),
+                keyword: "left", action: .moveTabLeft, direction: .left
+            ),
+            CommandPaletteMoveTabCommand(
+                commandId: "palette.moveTabRight",
+                title: String(localized: "command.moveTabRight.title", defaultValue: "Move Tab Right"),
+                keyword: "right", action: .moveTabRight, direction: .right
+            ),
+            CommandPaletteMoveTabCommand(
+                commandId: "palette.moveTabUp",
+                title: String(localized: "command.moveTabUp.title", defaultValue: "Move Tab Up"),
+                keyword: "up", action: .moveTabUp, direction: .up
+            ),
+            CommandPaletteMoveTabCommand(
+                commandId: "palette.moveTabDown",
+                title: String(localized: "command.moveTabDown.title", defaultValue: "Move Tab Down"),
+                keyword: "down", action: .moveTabDown, direction: .down
+            ),
+        ]
     }
 
     private func commandPaletteShortcutHint(
@@ -7899,42 +7924,15 @@ struct ContentView: View {
                 when: { $0.bool(CommandPaletteContextKeys.hasFocusedPanel) }
             )
         })
-        contributions.append(
+        contributions.append(contentsOf: Self.commandPaletteMoveTabCommands.map { command in
             CommandPaletteCommandContribution(
-                commandId: "palette.moveTabLeft",
-                title: constant(String(localized: "command.moveTabLeft.title", defaultValue: "Move Tab Left")),
+                commandId: command.commandId,
+                title: constant(command.title),
                 subtitle: workspaceSubtitle,
-                keywords: ["move", "tab", "surface", "pane", "left"],
+                keywords: ["move", "tab", "surface", "pane", command.keyword],
                 when: { $0.bool(CommandPaletteContextKeys.hasFocusedPanel) }
             )
-        )
-        contributions.append(
-            CommandPaletteCommandContribution(
-                commandId: "palette.moveTabRight",
-                title: constant(String(localized: "command.moveTabRight.title", defaultValue: "Move Tab Right")),
-                subtitle: workspaceSubtitle,
-                keywords: ["move", "tab", "surface", "pane", "right"],
-                when: { $0.bool(CommandPaletteContextKeys.hasFocusedPanel) }
-            )
-        )
-        contributions.append(
-            CommandPaletteCommandContribution(
-                commandId: "palette.moveTabUp",
-                title: constant(String(localized: "command.moveTabUp.title", defaultValue: "Move Tab Up")),
-                subtitle: workspaceSubtitle,
-                keywords: ["move", "tab", "surface", "pane", "up"],
-                when: { $0.bool(CommandPaletteContextKeys.hasFocusedPanel) }
-            )
-        )
-        contributions.append(
-            CommandPaletteCommandContribution(
-                commandId: "palette.moveTabDown",
-                title: constant(String(localized: "command.moveTabDown.title", defaultValue: "Move Tab Down")),
-                subtitle: workspaceSubtitle,
-                keywords: ["move", "tab", "surface", "pane", "down"],
-                when: { $0.bool(CommandPaletteContextKeys.hasFocusedPanel) }
-            )
-        )
+        })
 
         let cmuxConfigDefaultSubtitle = String(localized: "command.cmuxConfig.subtitle", defaultValue: "cmux.json")
         for issue in cmuxConfigStore.configurationIssues {
@@ -8599,24 +8597,11 @@ struct ContentView: View {
                 _ = tabManager.selectedWorkspace?.performTilingAction(tilingAction)
             }
         }
-        registry.register(commandId: "palette.moveTabLeft") {
-            if !executeConfiguredAction(id: CmuxSurfaceTabBarBuiltInAction.moveTabLeft.configID) {
-                _ = AppDelegate.shared?.performMoveFocusedSurfaceShortcut(direction: .left, preferredWindow: observedWindow)
-            }
-        }
-        registry.register(commandId: "palette.moveTabRight") {
-            if !executeConfiguredAction(id: CmuxSurfaceTabBarBuiltInAction.moveTabRight.configID) {
-                _ = AppDelegate.shared?.performMoveFocusedSurfaceShortcut(direction: .right, preferredWindow: observedWindow)
-            }
-        }
-        registry.register(commandId: "palette.moveTabUp") {
-            if !executeConfiguredAction(id: CmuxSurfaceTabBarBuiltInAction.moveTabUp.configID) {
-                _ = AppDelegate.shared?.performMoveFocusedSurfaceShortcut(direction: .up, preferredWindow: observedWindow)
-            }
-        }
-        registry.register(commandId: "palette.moveTabDown") {
-            if !executeConfiguredAction(id: CmuxSurfaceTabBarBuiltInAction.moveTabDown.configID) {
-                _ = AppDelegate.shared?.performMoveFocusedSurfaceShortcut(direction: .down, preferredWindow: observedWindow)
+        for command in Self.commandPaletteMoveTabCommands {
+            registry.register(commandId: command.commandId) {
+                if !executeConfiguredAction(id: command.action.configID) {
+                    _ = AppDelegate.shared?.performMoveFocusedSurfaceShortcut(direction: command.direction, preferredWindow: observedWindow)
+                }
             }
         }
 

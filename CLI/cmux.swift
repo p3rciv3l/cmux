@@ -33145,13 +33145,11 @@ private struct ClaudeBackgroundFork {
         debugLog("fork lineage not on disk yet; detached router status=\(status)")
     }
 
-    /// Appends to ~/.cmuxterm/claude-fork-routing.log (CMUX_CLAUDE_FORK_DEBUG_LOG
-    /// overrides the path; "off" disables). Written only for fork hooks.
+    /// Opt-in fork-routing trace: appends to the file named by
+    /// CMUX_CLAUDE_FORK_DEBUG_LOG. Off by default so nothing grows unbounded.
     static func debugLog(_ message: String) {
-        let configured = ProcessInfo.processInfo.environment["CMUX_CLAUDE_FORK_DEBUG_LOG"]
-        guard configured != "off" else { return }
-        let path = configured.flatMap { $0.isEmpty ? nil : $0 }
-            ?? NSString(string: "~/.cmuxterm/claude-fork-routing.log").expandingTildeInPath
+        guard let path = ProcessInfo.processInfo.environment["CMUX_CLAUDE_FORK_DEBUG_LOG"],
+              !path.isEmpty, path != "off" else { return }
         let line = Data("\(ISO8601DateFormatter().string(from: Date())) \(message)\n".utf8)
         if let handle = FileHandle(forWritingAtPath: path) {
             handle.seekToEndOfFile()
@@ -33206,15 +33204,7 @@ private struct ClaudeBackgroundFork {
     }
 
     private static func runPS(_ arguments: [String]) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
+        let result = CLIProcessRunner.runProcess(executablePath: "/bin/ps", arguments: arguments)
+        return result.status == 0 ? result.stdout : nil
     }
 }

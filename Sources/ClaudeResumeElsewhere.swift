@@ -37,10 +37,6 @@ struct ClaudeResumeElsewhereRequest: Equatable {
         return ClaudeResumeElsewhereRequest(sessionDirectory: path, sessionId: rawId)
     }
 
-    static func shellSingleQuoted(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
     /// The shell line cmux types after the old Claude process exits.
     /// "Open in chat's directory" resumes there. "Move chat here" also resumes
     /// in the chat's directory (Claude's `/cd` is a no-op when already in the
@@ -48,10 +44,10 @@ struct ClaudeResumeElsewhereRequest: Equatable {
     /// the session and re-files its transcript under this directory's project.
     /// The trailing `cd` returns the shell here after Claude exits.
     static func relaunchCommand(sessionDirectory: String, sessionId: String, moveTo destination: String?) -> String {
-        let resume = "cd \(shellSingleQuoted(sessionDirectory)) && claude --resume \(sessionId)"
+        let resume = "cd \(TerminalStartupShellQuoting.singleQuoted(sessionDirectory)) && claude --resume \(sessionId)"
         guard let destination else { return resume + "\n" }
-        let quotedDestination = shellSingleQuoted(destination)
-        return "\(resume) \(shellSingleQuoted("/cd " + destination)); cd \(quotedDestination)\n"
+        let quotedDestination = TerminalStartupShellQuoting.singleQuoted(destination)
+        return "\(resume) \(TerminalStartupShellQuoting.singleQuoted("/cd " + destination)); cd \(quotedDestination)\n"
     }
 }
 
@@ -257,13 +253,6 @@ extension TerminalController {
     }
 }
 
-
-/// The exact font (family, size, runtime zoom) a terminal surface renders with.
-func cmuxCurrentSurfaceFont(_ surface: ghostty_surface_t) -> NSFont? {
-    guard cmuxSurfacePointerAppearsLive(surface), let raw = ghostty_surface_quicklook_font(surface) else { return nil }
-    let ctFont = Unmanaged<CTFont>.fromOpaque(raw).takeUnretainedValue()
-    return ctFont as NSFont
-}
 
 /// In-terminal picker styled like Claude Code's own selectors: the tab's
 /// rendered font and colors, an accent title and rule, a `❯` marker, number

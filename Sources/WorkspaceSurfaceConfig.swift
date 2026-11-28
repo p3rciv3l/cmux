@@ -1,3 +1,4 @@
+import AppKit
 import CoreText
 import Darwin
 import Foundation
@@ -64,17 +65,18 @@ func cmuxSurfacePointerAppearsLive(_ surface: ghostty_surface_t) -> Bool {
     cmuxPointerAppearsLive(surface)
 }
 
+/// The exact font (family, size, runtime zoom) a terminal surface renders with.
+func cmuxCurrentSurfaceFont(_ surface: ghostty_surface_t) -> NSFont? {
+    guard cmuxSurfacePointerAppearsLive(surface),
+          let quicklookFont = ghostty_surface_quicklook_font(surface) else {
+        return nil
+    }
+    return Unmanaged<CTFont>.fromOpaque(quicklookFont).takeUnretainedValue() as NSFont
+}
+
 func cmuxCurrentSurfaceFontSizePoints(_ surface: ghostty_surface_t) -> Float? {
-    guard cmuxSurfacePointerAppearsLive(surface) else {
-        return nil
-    }
-
-    guard let quicklookFont = ghostty_surface_quicklook_font(surface) else {
-        return nil
-    }
-
-    let ctFont = Unmanaged<CTFont>.fromOpaque(quicklookFont).takeUnretainedValue()
-    let points = Float(CTFontGetSize(ctFont))
+    guard let font = cmuxCurrentSurfaceFont(surface) else { return nil }
+    let points = Float(font.pointSize)
     guard points > 0 else { return nil }
     return points
 }

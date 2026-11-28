@@ -126,9 +126,6 @@ extension TerminalController {
     /// `session_id`, optional `cwd`, optional `prompt` (the `/fork` text).
     /// Returns the new tab's `workspace_id` and `surface_id`.
     func v2ClaudeForkOpened(params: [String: Any]) -> V2CallResult {
-        guard let tabManager = v2ResolveTabManager(params: params) else {
-            return .err(code: "unavailable", message: "TabManager not available", data: nil)
-        }
         guard let parentSurfaceId = v2UUID(params, "parent_surface_id") else {
             return .err(code: "invalid_params", message: "Missing or invalid parent_surface_id", data: nil)
         }
@@ -146,7 +143,7 @@ extension TerminalController {
             // Claude started; find it by surface id, preferring the given workspace.
             let preferred = v2UUID(params, "workspace_id")
             let located = AppDelegate.shared?.workspaceContainingPanel(panelId: parentSurfaceId, preferredWorkspaceId: preferred)?.workspace
-            guard let ws = located ?? v2ResolveWorkspace(params: params, tabManager: tabManager) else {
+            guard let ws = located else {
                 result = .err(code: "not_found", message: "Workspace not found", data: nil)
                 return
             }

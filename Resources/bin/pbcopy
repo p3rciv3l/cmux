@@ -39,8 +39,7 @@ if [[ $status -eq 0 ]] && [[ "$size" -gt 0 ]] && [[ "$size" -lt 4096 ]] \
         CMUX_CLI="$SELF_DIR/cmux"
         if [[ -x "$CMUX_CLI" ]]; then
             command_b64="$(printf '%s' "$content" | base64 | tr -d '\n')"
-            cwd_b64="$(printf '%s' "$PWD" | base64 | tr -d '\n')"
-            params="{\"workspace_id\":\"$CMUX_WORKSPACE_ID\",\"surface_id\":\"$CMUX_SURFACE_ID\",\"agent_pid\":$CMUX_CLAUDE_PID,\"command_b64\":\"$command_b64\",\"cwd_b64\":\"$cwd_b64\"}"
+            params="{\"workspace_id\":\"$CMUX_WORKSPACE_ID\",\"surface_id\":\"$CMUX_SURFACE_ID\",\"agent_pid\":$CMUX_CLAUDE_PID,\"command_b64\":\"$command_b64\"}"
             # Detach so Claude's clipboard call returns immediately.
             ("$CMUX_CLI" rpc claude.resume_elsewhere "$params" >/dev/null 2>&1 &)
         fi

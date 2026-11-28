@@ -22049,39 +22049,35 @@ struct CMUXCLI {
             }
         }
 
-        /// Opens the fork's tab beside its parent and gives the fork its own
-        /// session record (never the hook's environment tab, which belongs to
-        /// whichever tab spawned Claude's daemon).
+        /// Opens a `/fork`'s tab beside its parent. The fork always gets its own
+        /// session record (its new tab, else the parent's, else this hook's tab)
+        /// so later hooks, including SessionEnd's surface fallback, never resolve
+        /// to another tab's session.
         func routeBackgroundFork(_ fork: ClaudeBackgroundFork) {
-            var owner: (workspaceId: String, surfaceId: String)?
+            var owner = fork.parent ?? workspaceArg.flatMap { ws in surfaceArg.map { (workspaceId: ws, surfaceId: $0) } }
             if let parent = fork.parent {
                 var params: [String: Any] = [
                     "workspace_id": parent.workspaceId,
                     "parent_surface_id": parent.surfaceId,
                     "session_id": fork.sessionId,
                 ]
-                if let cwd = parsedInput.cwd { params["cwd"] = cwd }
-                if let prompt = fork.prompt { params["prompt"] = prompt }
+                params["cwd"] = parsedInput.cwd
+                params["prompt"] = fork.prompt
                 do {
                     let response = try client.sendV2(method: "claude.fork_opened", params: params)
-                    if let surface = response["surface_id"] as? String,
-                       let workspace = response["workspace_id"] as? String {
+                    if let surface = response["surface_id"] as? String, let workspace = response["workspace_id"] as? String {
                         owner = (workspace, surface)
                     }
-                    ClaudeBackgroundFork.debugLog("fork session=\(fork.sessionId.prefix(8)) opened tab=\(owner?.surfaceId.prefix(8) ?? "nil")")
+                    ClaudeBackgroundFork.debugLog("fork \(fork.sessionId.prefix(8)): opened tab \(owner?.surfaceId.prefix(8) ?? "nil")")
                 } catch {
-                    ClaudeBackgroundFork.debugLog("fork session=\(fork.sessionId.prefix(8)) rpc failed error=\(error)")
+                    ClaudeBackgroundFork.debugLog("fork \(fork.sessionId.prefix(8)): claude.fork_opened failed: \(error)")
                 }
             }
-            // Last resort keeps the fork's own record on the hook's tab so a later
-            // SessionEnd resolves to the fork, never to that tab's own session.
-            let fallbackOwner = fork.parent.map { ($0.workspaceId, $0.surfaceId) }
-                ?? workspaceArg.flatMap { ws in surfaceArg.map { (ws, $0) } }
-            if let (workspaceId, surfaceId) = owner ?? fallbackOwner {
+            if let owner {
                 try? sessionStore.upsert(
                     sessionId: fork.sessionId,
-                    workspaceId: workspaceId,
-                    surfaceId: surfaceId,
+                    workspaceId: owner.workspaceId,
+                    surfaceId: owner.surfaceId,
                     cwd: parsedInput.cwd,
                     transcriptPath: parsedInput.transcriptPath,
                     isRestorable: false,
@@ -22091,9 +22087,7 @@ struct CMUXCLI {
         }
 
         switch subcommand {
-        case "fork-route":
-            // Detached follow-up for a background fork whose lineage was not
-            // on disk yet when its SessionStart hook ran.
+        case "fork-route": // detached follow-up spawned by session-start for a /fork
             if let inputPath = ProcessInfo.processInfo.environment["CMUX_CLAUDE_FORK_ROUTE_INPUT"] {
                 try? FileManager.default.removeItem(atPath: inputPath)
             }
@@ -22104,15 +22098,13 @@ struct CMUXCLI {
 
         case "session-start", "active":
             telemetry.breadcrumb("claude-hook.session-start")
-            // `/fork` inside Claude Code copies the conversation into a background
-            // session hosted by Claude's shared daemon. Its hooks run with the
-            // daemon's environment (some other tab), so route by transcript
-            // lineage instead: open the fork in a new tab next to its parent.
+            // A `/fork` runs in Claude's background daemon with the daemon's
+            // environment (whichever tab spawned it), so skip the normal path and
+            // route by transcript lineage. Never block the fork: route now if
+            // the lineage is on disk, else hand off to a detached router.
             if subcommand == "session-start",
                (parsedInput.rawObject?["source"] as? String) == "fork",
                ClaudeBackgroundFork.isRunningInBackgroundHost() {
-                // Never block the fork: route now if lineage is already on disk,
-                // otherwise hand off to a detached router and return.
                 if let fork = ClaudeBackgroundFork.detect(parsedInput: parsedInput, sessionStore: sessionStore, transcriptWait: 0.8) {
                     routeBackgroundFork(fork)
                 } else {
@@ -33080,115 +33072,44 @@ struct CMUXTermMain {
     }
 }
 
-/// A Claude Code `/fork` session: background-hosted, derived from a session
-/// that cmux already maps to a terminal tab.
+/// A Claude Code `/fork` session (hosted by Claude's background daemon) and
+/// the tab running the conversation it was copied from.
 private struct ClaudeBackgroundFork {
-    struct Owner {
-        let workspaceId: String
-        let surfaceId: String
-    }
-
     let sessionId: String
-    let parentSessionId: String
-    /// The tab running the parent conversation, when it can be found.
-    let parent: Owner?
+    /// Parent tab (workspace id, surface id), when cmux knows the parent session.
+    let parent: (workspaceId: String, surfaceId: String)?
+    /// The `/fork <text>` argument, used to name the new tab.
     let prompt: String?
 
-    /// Returns nil unless this SessionStart is a `/fork` background session.
+    /// Returns nil unless the transcript's `derived-from` record (written by
+    /// Claude right after the fork starts) shows a background fork.
     static func detect(
         parsedInput: ClaudeHookParsedInput,
         sessionStore: ClaudeHookSessionStore,
-        transcriptWait: TimeInterval = 5.0
+        transcriptWait: TimeInterval
     ) -> ClaudeBackgroundFork? {
-        guard (parsedInput.rawObject?["source"] as? String) == "fork" else { return nil }
-        let started = Date()
         guard let sessionId = parsedInput.sessionId,
-              let transcriptPath = parsedInput.transcriptPath else {
-            debugLog("fork missing session_id/transcript_path")
+              let transcriptPath = parsedInput.transcriptPath else { return nil }
+        guard let lineage = derivedFrom(transcriptPath: transcriptPath, wait: transcriptWait) else {
+            debugLog("fork \(sessionId.prefix(8)): no derived-from within \(transcriptWait)s")
             return nil
         }
-        guard let lineage = derivedFrom(transcriptPath: transcriptPath, sessionId: sessionId, wait: transcriptWait) else {
-            let size = (try? FileManager.default.attributesOfItem(atPath: transcriptPath)[.size] as? Int) ?? -1
-            debugLog("fork session=\(sessionId.prefix(8)) no derived-from after \(String(format: "%.2f", Date().timeIntervalSince(started)))s path=\(transcriptPath) size=\(size)")
-            return nil
-        }
-        guard lineage.via == "background" else {
-            debugLog("fork session=\(sessionId.prefix(8)) via=\(lineage.via ?? "nil"), not a background fork")
-            return nil
-        }
-
-        var parentTranscriptPath: String?
-        var owner: Owner?
-        if let record = try? sessionStore.lookup(sessionId: lineage.parentSessionId) {
-            owner = Owner(workspaceId: record.workspaceId, surfaceId: record.surfaceId)
-            parentTranscriptPath = record.transcriptPath
-        } else if let live = liveParentOwner(parentSessionId: lineage.parentSessionId) {
-            owner = live
-        }
-        if parentTranscriptPath == nil {
-            let sibling = URL(fileURLWithPath: transcriptPath).deletingLastPathComponent()
-                .appendingPathComponent("\(lineage.parentSessionId).jsonl").path
-            if FileManager.default.fileExists(atPath: sibling) { parentTranscriptPath = sibling }
-        }
-        let prompt = parentTranscriptPath.flatMap {
-            forkPrompt(parentTranscriptPath: $0, forkSessionId: sessionId)
-        }
-        debugLog("fork session=\(sessionId.prefix(8)) parent=\(lineage.parentSessionId.prefix(8)) tab=\(owner?.surfaceId.prefix(8) ?? "unresolved") after \(String(format: "%.2f", Date().timeIntervalSince(started)))s")
+        guard lineage.via == "background" else { return nil }
+        let record = try? sessionStore.lookup(sessionId: lineage.parentId)
+        debugLog("fork \(sessionId.prefix(8)): parent \(lineage.parentId.prefix(8)) tab \(record?.surfaceId.prefix(8) ?? "unknown")")
         return ClaudeBackgroundFork(
             sessionId: sessionId,
-            parentSessionId: lineage.parentSessionId,
-            parent: owner,
-            prompt: prompt
+            parent: record.map { ($0.workspaceId, $0.surfaceId) },
+            prompt: record?.transcriptPath.flatMap { forkPrompt(parentTranscriptPath: $0, forkSessionId: sessionId) }
         )
     }
 
-    /// Finds the live Claude process for the parent session (cmux launches it
-    /// with `--session-id <id>` or `--resume <id>`) and reads its tab from
-    /// the CMUX_* environment cmux gave that terminal.
-    static func liveParentOwner(parentSessionId: String) -> Owner? {
-        guard let listing = runPS(["-axww", "-o", "pid=,command="]) else { return nil }
-        for line in listing.split(separator: "\n") {
-            let text = line.trimmingCharacters(in: .whitespaces)
-            guard text.contains("--session-id \(parentSessionId)") || text.contains("--resume \(parentSessionId)") else { continue }
-            let parts = text.split(separator: " ", maxSplits: 1)
-            guard parts.count == 2, let pid = Int(parts[0]) else { continue }
-            let command = String(parts[1])
-            // Skip shells/launchers whose command line merely mentions the id.
-            guard command.hasPrefix("/"), command.split(separator: " ").first?.contains("claude") == true else { continue }
-            guard let environment = runPS(["eww", "-o", "command=", "-p", String(pid)]) else { continue }
-            var workspace: String?
-            var surface: String?
-            for token in environment.split(separator: " ") {
-                if token.hasPrefix("CMUX_WORKSPACE_ID=") { workspace = String(token.dropFirst("CMUX_WORKSPACE_ID=".count)) }
-                if token.hasPrefix("CMUX_SURFACE_ID=") { surface = String(token.dropFirst("CMUX_SURFACE_ID=".count)) }
-            }
-            if let workspace, let surface, UUID(uuidString: workspace) != nil, UUID(uuidString: surface) != nil {
-                return Owner(workspaceId: workspace, surfaceId: surface)
-            }
-        }
-        return nil
-    }
-
-    private static func runPS(_ arguments: [String]) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    /// True when this hook runs inside Claude Code's background-session host
-    /// (`claude bg-spare` / `bg-pty-host` / `daemon run`), i.e. a `/fork`.
+    /// True when this hook runs inside Claude's background-session host
+    /// (`claude bg-spare` / `bg-pty-host` / `daemon run`), i.e. for a `/fork`.
     static func isRunningInBackgroundHost() -> Bool {
         var pid = getppid()
-        for _ in 0..<6 {
-            guard pid > 1, let line = runPS(["-o", "ppid=,command=", "-p", String(pid)])?
+        for _ in 0..<6 where pid > 1 {
+            guard let line = runPS(["-o", "ppid=,command=", "-p", String(pid)])?
                 .trimmingCharacters(in: .whitespacesAndNewlines), !line.isEmpty else { return false }
             if line.contains("bg-spare") || line.contains("bg-pty-host") || line.contains(" daemon run") { return true }
             guard let next = Int32(line.split(separator: " ").first ?? "") else { return false }
@@ -33197,8 +33118,8 @@ private struct ClaudeBackgroundFork {
         return false
     }
 
-    /// Re-runs this CLI as `hooks claude fork-route` in its own session so it
-    /// outlives the hook, with the hook payload on stdin.
+    /// Re-runs this CLI as `hooks claude fork-route` in its own session (so it
+    /// outlives the hook), with the hook payload on stdin.
     static func spawnDetachedRouter(rawInput: String) {
         guard let executable = Bundle.main.executablePath else { return }
         let inputPath = (NSTemporaryDirectory() as NSString).appendingPathComponent("cmux-fork-route-\(UUID().uuidString).json")
@@ -33213,81 +33134,60 @@ private struct ClaudeBackgroundFork {
         posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
         var environment = ProcessInfo.processInfo.environment
         environment["CMUX_CLAUDE_FORK_ROUTE_INPUT"] = inputPath
-        let envStrings = environment.map { "\($0.key)=\($0.value)" }
-        let argStrings = [executable, "hooks", "claude", "fork-route"]
-        var argv: [UnsafeMutablePointer<CChar>?] = argStrings.map { strdup($0) } + [nil]
-        var envp: [UnsafeMutablePointer<CChar>?] = envStrings.map { strdup($0) } + [nil]
+        var argv: [UnsafeMutablePointer<CChar>?] = [executable, "hooks", "claude", "fork-route"].map { strdup($0) } + [nil]
+        var envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
         var pid: pid_t = 0
         let status = posix_spawn(&pid, executable, &actions, &attributes, &argv, &envp)
-        argv.forEach { free($0) }
-        envp.forEach { free($0) }
+        (argv + envp).forEach { free($0) }
         posix_spawn_file_actions_destroy(&actions)
         posix_spawnattr_destroy(&attributes)
-        debugLog("fork lineage not on disk yet; detached router pid=\(pid) status=\(status)")
         if status != 0 { try? FileManager.default.removeItem(atPath: inputPath) }
+        debugLog("fork lineage not on disk yet; detached router status=\(status)")
     }
 
-    /// Trace for fork routing decisions (only written for `source: "fork"` hooks).
-    /// Override the location with CMUX_CLAUDE_FORK_DEBUG_LOG; set it to "off" to disable.
+    /// Appends to ~/.cmuxterm/claude-fork-routing.log (CMUX_CLAUDE_FORK_DEBUG_LOG
+    /// overrides the path; "off" disables). Written only for fork hooks.
     static func debugLog(_ message: String) {
         let configured = ProcessInfo.processInfo.environment["CMUX_CLAUDE_FORK_DEBUG_LOG"]
         guard configured != "off" else { return }
-        let path = (configured?.isEmpty == false ? configured! : NSString(string: "~/.cmuxterm/claude-fork-routing.log").expandingTildeInPath)
-        let line = "\(ISO8601DateFormatter().string(from: Date())) pid=\(getpid()) \(message)\n"
+        let path = configured.flatMap { $0.isEmpty ? nil : $0 }
+            ?? NSString(string: "~/.cmuxterm/claude-fork-routing.log").expandingTildeInPath
+        let line = Data("\(ISO8601DateFormatter().string(from: Date())) \(message)\n".utf8)
         if let handle = FileHandle(forWritingAtPath: path) {
             handle.seekToEndOfFile()
-            handle.write(Data(line.utf8))
+            handle.write(line)
             try? handle.close()
         } else {
-            FileManager.default.createFile(atPath: path, contents: Data(line.utf8))
+            FileManager.default.createFile(atPath: path, contents: line)
         }
     }
 
-    /// Reads the fork transcript's `derived-from` record, written as one of
-    /// the first lines. The hook can fire before it is flushed, so poll briefly.
-    static func derivedFrom(transcriptPath: String, sessionId: String, wait: TimeInterval) -> (parentSessionId: String, via: String?)? {
+    private static func derivedFrom(transcriptPath: String, wait: TimeInterval) -> (parentId: String, via: String?)? {
         let deadline = Date().addingTimeInterval(wait)
-        let projectsRoot = URL(fileURLWithPath: transcriptPath).deletingLastPathComponent().deletingLastPathComponent()
-        var iteration = 0
         repeat {
-            var candidates = [transcriptPath]
-            // The reported path can lag the real transcript; every ~0.5s also
-            // look for <projects>/<any project>/<session id>.jsonl.
-            if iteration % 10 == 5, let projects = try? FileManager.default.contentsOfDirectory(atPath: projectsRoot.path) {
-                for project in projects {
-                    let candidate = projectsRoot.appendingPathComponent(project).appendingPathComponent("\(sessionId).jsonl").path
-                    if candidate != transcriptPath, FileManager.default.fileExists(atPath: candidate) { candidates.append(candidate) }
-                }
+            for line in (readHead(path: transcriptPath, maxBytes: 64 * 1024) ?? "").split(separator: "\n")
+            where line.contains("\"derived-from\"") {
+                guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                      let first = (object["sessions"] as? [[String: Any]])?.first,
+                      let parentId = first["id"] as? String else { continue }
+                return (parentId, first["via"] as? String)
             }
-            iteration += 1
-            for path in candidates { if let head = readHead(path: path, maxBytes: 64 * 1024) {
-                for line in head.split(separator: "\n") where line.contains("\"derived-from\"") {
-                    guard let data = line.data(using: .utf8),
-                          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          object["type"] as? String == "derived-from",
-                          let sessions = object["sessions"] as? [[String: Any]],
-                          let first = sessions.first,
-                          let parentId = first["id"] as? String else { continue }
-                    return (parentId, first["via"] as? String)
-                }
-            } }
             Thread.sleep(forTimeInterval: 0.05)
         } while Date() < deadline
         return nil
     }
 
-    /// Finds the `/fork <text>` that produced this fork in the parent
-    /// transcript tail (`commandRun` record whose output names the fork id).
-    static func forkPrompt(parentTranscriptPath: String, forkSessionId: String) -> String? {
+    /// The text of the `/fork <text>` command whose output names this fork,
+    /// from the parent transcript's tail.
+    private static func forkPrompt(parentTranscriptPath: String, forkSessionId: String) -> String? {
         guard let tail = readTail(path: parentTranscriptPath, maxBytes: 512 * 1024) else { return nil }
         let shortId = String(forkSessionId.prefix(8))
         for line in tail.split(separator: "\n").reversed() where line.contains("\"commandRun\"") && line.contains(shortId) {
-            guard let data = line.data(using: .utf8),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   let commandRun = object["commandRun"] as? [String: Any],
                   commandRun["command"] as? String == "fork" else { continue }
             let args = (commandRun["args"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return (args?.isEmpty == false) ? args : nil
+            return args?.isEmpty == false ? args : nil
         }
         return nil
     }
@@ -33295,17 +33195,26 @@ private struct ClaudeBackgroundFork {
     private static func readHead(path: String, maxBytes: Int) -> String? {
         guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: maxBytes) else { return nil }
-        return String(decoding: data, as: UTF8.self)
+        return (try? handle.read(upToCount: maxBytes)).map { String(decoding: $0, as: UTF8.self) }
     }
 
     private static func readTail(path: String, maxBytes: Int) -> String? {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        guard let handle = FileHandle(forReadingAtPath: path), let size = try? handle.seekToEnd() else { return nil }
         defer { try? handle.close() }
-        guard let size = try? handle.seekToEnd() else { return nil }
-        let start = size > UInt64(maxBytes) ? size - UInt64(maxBytes) : 0
-        try? handle.seek(toOffset: start)
-        guard let data = try? handle.readToEnd() else { return nil }
-        return String(decoding: data, as: UTF8.self)
+        try? handle.seek(toOffset: size > UInt64(maxBytes) ? size - UInt64(maxBytes) : 0)
+        return (try? handle.readToEnd()).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    private static func runPS(_ arguments: [String]) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/ps")
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
     }
 }

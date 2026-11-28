@@ -18,77 +18,23 @@ struct ClaudeResumeElsewhereRequest: Equatable {
 
     private static let resumeMarker = " && claude --resume "
 
-    /// Parses `cd <path> && claude --resume <session-uuid>`.
-    /// `<path>` may be bare, single-quoted, double-quoted, or backslash-escaped.
-    /// Anything else (extra flags, pipes, multiple words) is rejected.
+    /// Parses `cd <path> && claude --resume <session-uuid>` (the hint Claude
+    /// Code copies). `<path>` must be absolute; one layer of matching quotes is
+    /// stripped and anything shell-like is rejected. cmux re-quotes the path
+    /// itself before typing it, so nothing from the clipboard runs as-is.
     static func parse(_ raw: String) -> ClaudeResumeElsewhereRequest? {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.hasPrefix("cd "), !text.contains("\n") else { return nil }
-        guard let markerRange = text.range(of: resumeMarker, options: .backwards) else { return nil }
-        let pathStart = text.index(text.startIndex, offsetBy: 3)
-        guard pathStart <= markerRange.lowerBound else { return nil }
-        let rawPath = text[pathStart..<markerRange.lowerBound].trimmingCharacters(in: .whitespaces)
-        let rawId = text[markerRange.upperBound...].trimmingCharacters(in: .whitespaces)
-        guard UUID(uuidString: rawId) != nil else { return nil }
-        guard let path = shellUnquoteSingleWord(rawPath), path.hasPrefix("/") else { return nil }
+        guard text.hasPrefix("cd "), !text.contains("\n"),
+              let marker = text.range(of: resumeMarker, options: .backwards),
+              text.index(text.startIndex, offsetBy: 3) <= marker.lowerBound else { return nil }
+        let rawId = text[marker.upperBound...].trimmingCharacters(in: .whitespaces)
+        var path = text[text.index(text.startIndex, offsetBy: 3)..<marker.lowerBound].trimmingCharacters(in: .whitespaces)
+        if path.count >= 2, let quote = path.first, quote == "'" || quote == "\"", path.last == quote {
+            path = String(path.dropFirst().dropLast())
+        }
+        guard UUID(uuidString: rawId) != nil, path.hasPrefix("/"),
+              path.rangeOfCharacter(from: CharacterSet(charactersIn: "'\";|&$`<>\\")) == nil else { return nil }
         return ClaudeResumeElsewhereRequest(sessionDirectory: path, sessionId: rawId)
-    }
-
-    /// Minimal POSIX-shell unquoting for a single word. Returns nil for
-    /// unquoted whitespace or shell metacharacters so we never reinterpret a
-    /// command that is not the plain `cd` hint Claude Code prints.
-    static func shellUnquoteSingleWord(_ word: String) -> String? {
-        guard !word.isEmpty else { return nil }
-        var result = ""
-        let iterator = Array(word)
-        var index = 0
-        if iterator.first == "~" {
-            let rest = iterator.dropFirst()
-            if rest.isEmpty || rest.first == "/" {
-                result = NSHomeDirectory()
-                index = 1
-            }
-        }
-        let metacharacters: Set<Character> = [";", "|", "&", "$", "`", "(", ")", "<", ">", "*", "?", "[", "]", "{", "}", "#", "!"]
-        while index < iterator.count {
-            let character = iterator[index]
-            switch character {
-            case "'":
-                guard let close = iterator[(index + 1)...].firstIndex(of: "'") else { return nil }
-                result.append(contentsOf: iterator[(index + 1)..<close])
-                index = close + 1
-            case "\"":
-                index += 1
-                var closed = false
-                while index < iterator.count {
-                    let inner = iterator[index]
-                    if inner == "\"" {
-                        closed = true
-                        index += 1
-                        break
-                    }
-                    if inner == "\\", index + 1 < iterator.count,
-                       ["\\", "\"", "$", "`"].contains(iterator[index + 1]) {
-                        result.append(iterator[index + 1])
-                        index += 2
-                        continue
-                    }
-                    if inner == "$" || inner == "`" { return nil }
-                    result.append(inner)
-                    index += 1
-                }
-                guard closed else { return nil }
-            case "\\":
-                guard index + 1 < iterator.count else { return nil }
-                result.append(iterator[index + 1])
-                index += 2
-            default:
-                if character.isWhitespace || metacharacters.contains(character) { return nil }
-                result.append(character)
-                index += 1
-            }
-        }
-        return result
     }
 
     static func shellSingleQuoted(_ value: String) -> String {
@@ -163,9 +109,6 @@ enum ClaudeResumeElsewherePrompt {
         let panelId = panel.id
         guard !presentingPanelIds.contains(panelId) else { return }
         presentingPanelIds.insert(panelId)
-#if DEBUG
-        cmuxDebugLog("claude.resume_elsewhere.present session=\(request.sessionId.prefix(8)) from=\(request.sessionDirectory) here=\(currentDirectory)")
-#endif
         weak var weakPanel = panel
         let finish: (Choice?) -> Void = { choice in
             presentingPanelIds.remove(panelId)
@@ -183,7 +126,7 @@ enum ClaudeResumeElsewherePrompt {
 
         let host = panel.hostedView
         guard host.window != nil else {
-            presentFallbackAlert(request: request, currentDirectory: currentDirectory, finish: finish)
+            finish(nil) // tab not on screen; nothing to draw into
             return
         }
         let renderedFont = panel.surface.surface.flatMap { cmuxCurrentSurfaceFont($0) }
@@ -196,27 +139,6 @@ enum ClaudeResumeElsewherePrompt {
         picker.mount(in: host)
     }
 
-    /// Used only when the tab isn't on screen (no window to draw into).
-    private static func presentFallbackAlert(
-        request: ClaudeResumeElsewhereRequest,
-        currentDirectory: String,
-        finish: @escaping (Choice?) -> Void
-    ) {
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = String(localized: "claudeResumeElsewhere.title", defaultValue: "Resume Chat From Another Directory?")
-        let format = String(localized: "claudeResumeElsewhere.message", defaultValue: "This chat was started in:\n%@\n\nThis tab is in:\n%@")
-        alert.informativeText = String(format: format, request.sessionDirectory, currentDirectory)
-        alert.addButton(withTitle: String(localized: "claudeResumeElsewhere.useSessionDirectory", defaultValue: "Open in Chat's Directory"))
-        alert.addButton(withTitle: String(localized: "claudeResumeElsewhere.useCurrentDirectory", defaultValue: "Move Chat Here"))
-        alert.addButton(withTitle: String(localized: "common.cancel", defaultValue: "Cancel")).keyEquivalent = "\u{1b}"
-        switch alert.runModal() {
-        case .alertFirstButtonReturn: finish(.sessionDirectory)
-        case .alertSecondButtonReturn: finish(.currentDirectory)
-        default: finish(nil)
-        }
-    }
-
     static func perform(
         choice: Choice,
         request: ClaudeResumeElsewhereRequest,
@@ -224,15 +146,11 @@ enum ClaudeResumeElsewherePrompt {
         agentPID: pid_t,
         panel: TerminalPanel
     ) {
-        let directory = choice == .sessionDirectory ? request.sessionDirectory : currentDirectory
         let command = ClaudeResumeElsewhereRequest.relaunchCommand(
             sessionDirectory: request.sessionDirectory,
             sessionId: request.sessionId,
             moveTo: choice == .currentDirectory ? currentDirectory : nil
         )
-#if DEBUG
-        cmuxDebugLog("claude.resume_elsewhere.perform choice=\(choice == .sessionDirectory ? "session" : "current") dir=\(directory) pid=\(agentPID)")
-#endif
         guard ClaudeResumeElsewhereProcess.isAlive(agentPID) else {
             panel.sendInput(command)
             return
@@ -272,8 +190,8 @@ enum ClaudeResumeElsewherePrompt {
 extension TerminalController {
     /// `claude.resume_elsewhere` — sent by the bundled `pbcopy` shim when a
     /// Claude Code process in a cmux terminal copies its cross-directory resume
-    /// hint. Params: `workspace_id`, `surface_id`, `agent_pid`, `command_b64`,
-    /// optional `cwd_b64`. Returns immediately; the prompt is shown async.
+    /// hint. Params: `workspace_id`, `surface_id`, `agent_pid`, `command_b64`.
+    /// Returns immediately; the prompt is shown async.
     func v2ClaudeResumeElsewhere(params: [String: Any]) -> V2CallResult {
         guard let tabManager = v2ResolveTabManager(params: params) else {
             return .err(code: "unavailable", message: "TabManager not available", data: nil)
@@ -293,9 +211,6 @@ extension TerminalController {
         guard let surfaceId = v2UUID(params, "surface_id") else {
             return .err(code: "invalid_params", message: "Missing or invalid surface_id", data: nil)
         }
-        let shimCwd: String? = v2String(params, "cwd_b64")
-            .flatMap { Data(base64Encoded: $0) }
-            .flatMap { String(data: $0, encoding: .utf8) }
 
         var result: V2CallResult = .err(code: "internal_error", message: "Failed to show prompt", data: nil)
         v2MainSync {
@@ -315,7 +230,6 @@ extension TerminalController {
                 return
             }
             let currentDirectory = ClaudeResumeElsewhereProcess.currentDirectory(of: agentPID)
-                ?? shimCwd
                 ?? (panel.directory.isEmpty ? nil : panel.directory)
             guard let currentDirectory else {
                 result = .err(code: "unavailable", message: "Could not determine current directory", data: nil)
@@ -327,21 +241,6 @@ extension TerminalController {
                 result = .ok(["shown": false, "reason": "same_directory"])
                 return
             }
-#if DEBUG
-            // Test hook: drive the chosen action without the sheet.
-            if let debugChoice = v2String(params, "debug_choice") {
-                let choice: ClaudeResumeElsewherePrompt.Choice = debugChoice == "current" ? .currentDirectory : .sessionDirectory
-                ClaudeResumeElsewherePrompt.perform(
-                    choice: choice,
-                    request: request,
-                    currentDirectory: currentDirectory,
-                    agentPID: agentPID,
-                    panel: panel
-                )
-                result = .ok(["shown": false, "debug_choice": debugChoice, "session_id": request.sessionId])
-                return
-            }
-#endif
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     ClaudeResumeElsewherePrompt.present(

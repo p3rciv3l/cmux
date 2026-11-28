@@ -14,7 +14,7 @@ final class BrowserMediaSuspensionCoordinator {
     }
 
     private struct TargetRecord {
-        let target: WeakBrowserMediaPlaybackTarget
+        weak var target: (any BrowserMediaPlaybackTarget)?
         var leases: Set<BrowserMediaSuspensionLeaseID>
     }
 
@@ -41,9 +41,8 @@ final class BrowserMediaSuspensionCoordinator {
         sessions[leaseID] = Session(generation: generation)
 
         for target in uniqueTargets {
-            let weakTarget = WeakBrowserMediaPlaybackTarget(target)
-            target.cmuxRequestMediaPlaybackState { [weak self] state in
-                guard let self, let target = weakTarget.value else { return }
+            target.cmuxRequestMediaPlaybackState { [weak self, weak target] state in
+                guard let self, let target else { return }
                 self.capture(target: target, state: state, leaseID: leaseID, generation: generation)
             }
         }
@@ -65,7 +64,7 @@ final class BrowserMediaSuspensionCoordinator {
             guard var record = targets[targetID] else { continue }
             record.leases.remove(leaseID)
             if record.leases.isEmpty {
-                record.target.value?.cmuxSetAllMediaPlaybackSuspended(false)
+                record.target?.cmuxSetAllMediaPlaybackSuspended(false)
                 targets.removeValue(forKey: targetID)
             } else {
                 targets[targetID] = record
@@ -93,10 +92,7 @@ final class BrowserMediaSuspensionCoordinator {
             targets[targetID] = record
         } else {
             target.cmuxSetAllMediaPlaybackSuspended(true)
-            targets[targetID] = TargetRecord(
-                target: WeakBrowserMediaPlaybackTarget(target),
-                leases: [leaseID]
-            )
+            targets[targetID] = TargetRecord(target: target, leases: [leaseID])
         }
     }
 }

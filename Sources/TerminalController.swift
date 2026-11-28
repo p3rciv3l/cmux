@@ -86,8 +86,8 @@ nonisolated private func v2RemotePTYUserFacingErrorMessage(_ message: String) ->
 /// Allows automated testing and external control of terminal tabs
 @MainActor
 class TerminalController {
-    static let shared = TerminalController(browserMediaSuspensionCoordinator: BrowserMediaSuspensionCoordinator())
-    let browserMediaSuspensionCoordinator: BrowserMediaSuspensionCoordinator
+    static let shared = TerminalController()
+    let browserMediaSuspensionCoordinator = BrowserMediaSuspensionCoordinator()
 
     private nonisolated let remotePTYControllerAvailabilityCondition = NSCondition()
     private nonisolated(unsafe) var remotePTYControllerAvailabilityGeneration: UInt64 = 0
@@ -261,12 +261,10 @@ class TerminalController {
     }
 
     private init(
-        browserMediaSuspensionCoordinator: BrowserMediaSuspensionCoordinator,
         passwordStore: SocketControlPasswordStore = SocketControlPasswordStore(),
         transport: SocketTransport = SocketTransport(),
         listenerPolicy: SocketListenerPolicy = SocketListenerPolicy()
     ) {
-        self.browserMediaSuspensionCoordinator = browserMediaSuspensionCoordinator
         self.passwordStore = passwordStore
         self.transport = transport
         let serverEventTarget = ServerEventTarget()
@@ -2705,9 +2703,7 @@ class TerminalController {
             "browser.input_mouse",
             "browser.input_keyboard",
             "browser.input_touch",
-            "browser.media.suspend_all",
-            "browser.media.resume_all",
-        ]
+        ] + BrowserMediaSocketMethod.allCases.map(\.rawValue)
 #if DEBUG
         methods.append(contentsOf: [
             "debug.shortcut.set",

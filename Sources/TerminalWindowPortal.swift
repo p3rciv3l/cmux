@@ -1927,11 +1927,6 @@ enum TerminalWindowPortalRegistry {
 #endif
     private static var portalsByWindowId: [ObjectIdentifier: WindowTerminalPortal] = [:]
     private static var hostedToWindowId: [ObjectIdentifier: ObjectIdentifier] = [:]
-    private static var hasPendingExternalGeometrySyncForAllWindows = false
-    private static var pendingExternalGeometrySyncForAllWindowsRequiresImmediate = false
-    private static var pendingExternalGeometrySyncForAllWindowsRequiresSettlement = false
-    private static var hasExternalGeometrySettlementForAllWindowsScheduled = false
-    private static var externalGeometrySyncForAllWindowsGeneration: UInt64 = 0
     private static var interactiveGeometryResizeCount = 0
     private static var activeSplitDividerDragWindowId: ObjectIdentifier?
     private static var activeSplitDividerDragEventNumber: Int?
@@ -2198,49 +2193,9 @@ enum TerminalWindowPortalRegistry {
     }
 
     static func scheduleExternalGeometrySynchronizeForAllWindows(forceImmediate: Bool = false) {
-        Self.externalGeometrySyncForAllWindowsGeneration &+= 1
-        Self.pendingExternalGeometrySyncForAllWindowsRequiresImmediate =
-            Self.pendingExternalGeometrySyncForAllWindowsRequiresImmediate || forceImmediate
-        Self.pendingExternalGeometrySyncForAllWindowsRequiresSettlement =
-            Self.pendingExternalGeometrySyncForAllWindowsRequiresSettlement || !forceImmediate
-        guard !Self.hasPendingExternalGeometrySyncForAllWindows else { return }
-        Self.hasPendingExternalGeometrySyncForAllWindows = true
-        // Preserve the same AppKit event ordering as the window-scoped scheduler.
-        DispatchQueue.main.async {
-            let generation = Self.externalGeometrySyncForAllWindowsGeneration
-            let requiresSettlement = Self.pendingExternalGeometrySyncForAllWindowsRequiresSettlement
-            let shouldPerformNow = Self.pendingExternalGeometrySyncForAllWindowsRequiresImmediate ||
-                Self.isInteractiveGeometryResizeActive
-            Self.hasPendingExternalGeometrySyncForAllWindows = false
-            Self.pendingExternalGeometrySyncForAllWindowsRequiresImmediate = false
-            Self.pendingExternalGeometrySyncForAllWindowsRequiresSettlement = false
-
-            if shouldPerformNow {
-                for portal in Self.portalsByWindowId.values {
-                    portal.synchronizeAllEntriesFromExternalGeometryChange()
-                }
-            }
-            if requiresSettlement {
-                Self.enqueueExternalGeometrySettlementForAllWindows(generation: generation)
-            }
-        }
-    }
-
-    private static func enqueueExternalGeometrySettlementForAllWindows(generation: UInt64) {
-        guard !Self.hasExternalGeometrySettlementForAllWindowsScheduled else { return }
-        Self.hasExternalGeometrySettlementForAllWindowsScheduled = true
-        // Requeue only for a newer external request, never merely because a drag remains active.
-        DispatchQueue.main.async {
-            Self.hasExternalGeometrySettlementForAllWindowsScheduled = false
-            guard Self.externalGeometrySyncForAllWindowsGeneration == generation else {
-                Self.enqueueExternalGeometrySettlementForAllWindows(
-                    generation: Self.externalGeometrySyncForAllWindowsGeneration
-                )
-                return
-            }
-            for portal in Self.portalsByWindowId.values {
-                portal.synchronizeAllEntriesFromExternalGeometryChange()
-            }
+        // Each portal coalesces, settles, and honors live/interactive resize itself.
+        for portal in Self.portalsByWindowId.values {
+            portal.scheduleExternalGeometrySynchronize(forceImmediate: forceImmediate)
         }
     }
 

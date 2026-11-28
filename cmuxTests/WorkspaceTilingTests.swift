@@ -34,20 +34,26 @@ struct WorkspaceTilingTests {
     }
 
     @Test(arguments: [false, true])
-    func manualLayoutSurvivesRestoreRegardlessOfLegacyMarker(legacy: Bool) throws {
+    func manualLayoutSurvivesRestoreRegardlessOfLegacyTilingKeys(legacy: Bool) throws {
         let workspace = try fixture()
         defer { dispose(workspace) }
-        var snapshot = workspace.sessionSnapshot(includeScrollback: false)
-        #expect(snapshot.tiling?.layout == .manual)
-        snapshot.tilingDefaultsVersion = legacy ? nil : 1
-        let encoded = try JSONEncoder().encode(snapshot)
-        let decoded = try JSONDecoder().decode(SessionWorkspaceSnapshot.self, from: encoded)
+        _ = workspace.performTilingAction(.tile)
+        let snapshot = workspace.sessionSnapshot(includeScrollback: false)
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as? [String: Any])
+        if legacy {
+            // Older builds saved a layout policy; restore must ignore it.
+            json["tiling"] = ["layout": "tile", "masterCount": 1, "masterRatio": 0.55]
+            json["tilingDefaultsVersion"] = 1
+        }
+        let decoded = try JSONDecoder().decode(
+            SessionWorkspaceSnapshot.self,
+            from: JSONSerialization.data(withJSONObject: json)
+        )
         let restored = Workspace(initialTerminalCommand: "/usr/bin/true")
         defer { dispose(restored) }
         _ = restored.restoreSessionSnapshot(decoded)
         #expect(restored.bonsplitController.tilingLayout == .manual)
         #expect(restored.panels.count == workspace.panels.count)
-        #expect(restored.sessionSnapshot(includeScrollback: false).tilingDefaultsVersion == 1)
     }
 
     @Test(arguments: PaneTilingAction.allCases)

@@ -1813,10 +1813,6 @@ struct SessionWorkspaceSnapshot: Codable, Sendable {
     var progress: SessionProgressSnapshot?
     var gitBranch: SessionGitBranchSnapshot?
     var remote: SessionRemoteWorkspaceSnapshot?
-    /// Explicit layout policy saved with the workspace.
-    var tiling: PaneTilingConfiguration? = nil
-    /// Missing in older sessions; migrate their implicit manual policy to tiling once.
-    var tilingDefaultsVersion: Int? = nil
 
     /// Preserve the arrangement and Codex conversation identity, but never attach
     /// another workspace to the source's running terminal or replay its commands.

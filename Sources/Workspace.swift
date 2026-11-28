@@ -253,9 +253,7 @@ extension Workspace {
             logEntries: logSnapshots,
             progress: progressSnapshot,
             gitBranch: gitBranchSnapshot,
-            remote: remoteConfiguration?.sessionSnapshot(),
-            tiling: bonsplitController.tilingConfiguration,
-            tilingDefaultsVersion: 1
+            remote: remoteConfiguration?.sessionSnapshot()
         )
     }
 
@@ -362,8 +360,6 @@ extension Workspace {
         } else {
             scheduleFocusReconcile()
         }
-        // Restore the saved split geometry without re-enabling a layout policy.
-        // Older builds persisted automatic tiling even when users had not requested it.
         let isWorkspaceManuallyUnread = snapshot.isManuallyUnread == true
         restoreWorkspaceManualUnread(isWorkspaceManuallyUnread)
         let restoredNotifications = restoredSessionNotifications(
@@ -17083,9 +17079,7 @@ final class Workspace: Identifiable, ObservableObject {
             return true
         }
 
-        if (action != .focusNext && action != .focusPrevious) || previousZoom != bonsplitController.zoomedPaneId {
-            prepareBrowserPortalsForLayoutChange(reason: "workspace.tiling")
-        }
+        prepareBrowserPortalsForLayoutChange(reason: "workspace.tiling")
         // Tiling has just published the next native layout. Reveal without flushing
         // its ancestors here; the event-driven follow-up reconciles that new tree.
         reconcileTerminalPortalVisibilityForCurrentRenderedLayout(flushAppKitLayout: false)
@@ -17684,18 +17678,14 @@ final class Workspace: Identifiable, ObservableObject {
     private func scheduleLayoutFollowUpAttempt() {
         guard portalRenderingEnabled else { return }
         guard layoutFollowUpTimeoutWorkItem != nil else { return }
-        guard !layoutFollowUpAttemptScheduled else {
-            return
-        }
+        guard !layoutFollowUpAttemptScheduled else { return }
 
         layoutFollowUpAttemptScheduled = true
         let delay = layoutFollowUpBackoffDelay()
         let version = layoutFollowUpAttemptVersion
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
-            guard self.layoutFollowUpAttemptVersion == version else {
-                return
-            }
+            guard self.layoutFollowUpAttemptVersion == version else { return }
             guard self.portalRenderingEnabled else {
                 self.layoutFollowUpAttemptScheduled = false
                 self.clearLayoutFollowUp(reason: "portalDisabled")

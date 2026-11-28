@@ -379,6 +379,10 @@ final class WindowTerminalHostView: NSView {
                 let expansion: CGFloat = 5
                 let dividerCount = max(0, splitView.arrangedSubviews.count - 1)
                 for dividerIndex in 0..<dividerCount {
+                    // A hidden neighbor (e.g. a sibling hidden by pane zoom) has no visible or
+                    // draggable divider; its stale frame would paint/hit-test a phantom one.
+                    guard !splitView.arrangedSubviews[dividerIndex].isHidden,
+                          !splitView.arrangedSubviews[dividerIndex + 1].isHidden else { continue }
                     let first = splitView.arrangedSubviews[dividerIndex].frame
                     let second = splitView.arrangedSubviews[dividerIndex + 1].frame
                     let thickness = splitView.dividerThickness
@@ -429,6 +433,10 @@ final class WindowTerminalHostView: NSView {
         if let splitView = view as? NSSplitView {
             let dividerCount = max(0, splitView.arrangedSubviews.count - 1)
             for dividerIndex in 0..<dividerCount {
+                // A hidden neighbor (e.g. a sibling hidden by pane zoom) has no visible or
+                // draggable divider; its stale frame would paint/hit-test a phantom one.
+                guard !splitView.arrangedSubviews[dividerIndex].isHidden,
+                      !splitView.arrangedSubviews[dividerIndex + 1].isHidden else { continue }
                 let first = splitView.arrangedSubviews[dividerIndex].frame
                 let second = splitView.arrangedSubviews[dividerIndex + 1].frame
                 let thickness = splitView.dividerThickness
@@ -567,6 +575,10 @@ private final class SplitDividerOverlayView: NSView {
             let dividerCount = max(0, splitView.arrangedSubviews.count - 1)
             let dividerColor = overlayDividerColor(for: splitView)
             for dividerIndex in 0..<dividerCount {
+                // A hidden neighbor (e.g. a sibling hidden by pane zoom) has no visible or
+                // draggable divider; its stale frame would paint/hit-test a phantom one.
+                guard !splitView.arrangedSubviews[dividerIndex].isHidden,
+                      !splitView.arrangedSubviews[dividerIndex + 1].isHidden else { continue }
                 let first = splitView.arrangedSubviews[dividerIndex].frame
                 let thickness = max(splitView.dividerThickness, 1)
                 let dividerRectInSplit: NSRect

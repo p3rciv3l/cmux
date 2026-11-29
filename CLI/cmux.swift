@@ -33165,10 +33165,13 @@ private struct ClaudeBackgroundFork {
         repeat {
             for line in (readHead(path: transcriptPath, maxBytes: 64 * 1024) ?? "").split(separator: "\n")
             where line.contains("\"derived-from\"") {
+                // `sessions` is the full ancestry, oldest first; the last entry is
+                // the immediate parent. Sessions started with `claude --bg` carry a
+                // leading `launch` entry, so a /fork of one reads [launch…, background].
                 guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                      let first = (object["sessions"] as? [[String: Any]])?.first,
-                      let parentId = first["id"] as? String else { continue }
-                return (parentId, first["via"] as? String)
+                      let parent = (object["sessions"] as? [[String: Any]])?.last,
+                      let parentId = parent["id"] as? String else { continue }
+                return (parentId, parent["via"] as? String)
             }
             Thread.sleep(forTimeInterval: 0.05)
         } while Date() < deadline

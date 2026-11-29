@@ -4,8 +4,8 @@ import Foundation
 ///
 /// `/fork` copies the conversation into a background session hosted by
 /// Claude's daemon. The `cmux hooks claude session-start` handler detects it
-/// (SessionStart `source: "fork"` + the transcript's `derived-from` record),
-/// resolves the parent tab, and calls `claude.fork_opened`. cmux then opens a
+/// from transcript lineage (see `ClaudeBackgroundFork` in the CLI), resolves
+/// the parent tab, and calls `claude.fork_opened`. cmux then opens a
 /// tab beside the parent that runs `claude attach <id>`, titles it from the
 /// fork text right away, and replaces that with a short Claude-generated name.
 enum ClaudeForkTab {

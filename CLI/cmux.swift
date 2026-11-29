@@ -22114,11 +22114,13 @@ struct CMUXCLI {
                 print("OK")
                 break
             }
-            // Claude Code 2.1.33x reports a /fork as `source: "startup"`, with its
-            // "⑂ …" name and the parent's /fork output already on disk; check
-            // without waiting so ordinary startups are not delayed.
+            // Claude Code 2.1.332 reports a /fork as `source: "startup"`; its
+            // copied transcript is already on disk, so check without waiting
+            // (ordinary startups are not delayed). A session cmux already
+            // tracks was routed before: never open a second tab for it.
             if subcommand == "session-start", sessionSource == "startup",
-               let fork = ClaudeBackgroundFork.detect(parsedInput: parsedInput, sessionStore: sessionStore, transcriptWait: 0) {
+               let fork = ClaudeBackgroundFork.detect(parsedInput: parsedInput, sessionStore: sessionStore, transcriptWait: 0),
+               (try? sessionStore.lookup(sessionId: fork.sessionId)) == nil {
                 routeBackgroundFork(fork)
                 print("OK")
                 break
@@ -33085,7 +33087,7 @@ struct CMUXTermMain {
 /// A Claude Code `/fork` session (hosted by Claude's background daemon) and
 /// the tab running the conversation it was copied from.
 private struct ClaudeBackgroundFork {
-    private static let forkMarker = "\u{2442}" // ⑂, Claude Code's fork name prefix
+    private static let forkMarker = "\u{2442}" // ⑂, which Claude Code puts in a fork's name
     let sessionId: String
     /// Parent tab (workspace id, surface id), when cmux knows the parent session.
     let parent: (workspaceId: String, surfaceId: String)?
@@ -33111,17 +33113,16 @@ private struct ClaudeBackgroundFork {
         return ClaudeBackgroundFork(
             sessionId: sessionId,
             parent: record.map { ($0.workspaceId, $0.surfaceId) },
-            prompt: parentTranscript.flatMap { forkPrompt(parentTranscriptPath: $0, forkSessionId: sessionId) }
+            prompt: parentTranscript.flatMap { forkArgs(transcriptPath: $0, forkSessionId: sessionId) }.flatMap { $0.isEmpty ? nil : $0 }
         )
     }
 
-    /// Finds the parent of a background `/fork`. Older Claude Code writes a
-    /// `derived-from` record whose last entry has `via: "background"`. Newer
-    /// versions (2.1.33x) write no lineage and report SessionStart
-    /// `source: "startup"`; there the fork's transcript opens with an agent
-    /// name containing "⑂" ("⑂ <text>" or "<parent title> ⑂ <text>"), and
-    /// the parent's transcript already holds the `/fork`
-    /// output line naming the fork's short id.
+    /// Finds the parent of a background `/fork`: the last entry of the
+    /// transcript's `derived-from` record when it has `via: "background"`.
+    /// Without that record (some 2.1.332 forks), a transcript whose head
+    /// agent name contains "⑂" ("⑂ <text>" or "<parent title> ⑂ <text>") is
+    /// matched to the sibling transcript holding the `/fork` output line
+    /// that names this fork's short id.
     private static func forkParent(
         sessionId: String,
         transcriptPath: String,
@@ -33173,7 +33174,7 @@ private struct ClaudeBackgroundFork {
             }
             .sorted { $0.1 > $1.1 }
             .prefix(20)
-        for (path, _) in candidates where forkCommandArgs(parentTranscriptPath: path, forkSessionId: sessionId) != nil {
+        for (path, _) in candidates where forkArgs(transcriptPath: path, forkSessionId: sessionId) != nil {
             let id = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
             debugLog("fork \(shortId): parent \(id.prefix(8)) from /fork output")
             return (id, path)
@@ -33237,23 +33238,16 @@ private struct ClaudeBackgroundFork {
         }
     }
 
-    /// The `/fork <text>` argument whose output names this fork, from the
-    /// parent transcript's tail.
-    private static func forkPrompt(parentTranscriptPath: String, forkSessionId: String) -> String? {
-        forkCommandArgs(parentTranscriptPath: parentTranscriptPath, forkSessionId: forkSessionId) ?? nil
-    }
-
-    /// `.some(args)` when the transcript's tail holds the `/fork` output line
-    /// naming this fork's short id (`args` is nil for a bare `/fork`).
-    private static func forkCommandArgs(parentTranscriptPath: String, forkSessionId: String) -> String?? {
-        guard let tail = readTail(path: parentTranscriptPath, maxBytes: 512 * 1024) else { return nil }
+    /// The trimmed `<text>` ("" for a bare `/fork`) of the `/fork` whose output
+    /// line in the transcript's tail names this fork's short id; nil if none.
+    private static func forkArgs(transcriptPath: String, forkSessionId: String) -> String? {
+        guard let tail = readTail(path: transcriptPath, maxBytes: 512 * 1024) else { return nil }
         let shortId = String(forkSessionId.prefix(8))
         for line in tail.split(separator: "\n").reversed() where line.contains("\"commandRun\"") && line.contains(shortId) {
             guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   let commandRun = object["commandRun"] as? [String: Any],
                   commandRun["command"] as? String == "fork" else { continue }
-            let args = (commandRun["args"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return .some(args?.isEmpty == false ? args : nil)
+            return (commandRun["args"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return nil
     }

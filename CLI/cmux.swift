@@ -22102,14 +22102,24 @@ struct CMUXCLI {
             // environment (whichever tab spawned it), so skip the normal path and
             // route by transcript lineage. Never block the fork: route now if
             // the lineage is on disk, else hand off to a detached router.
+            let sessionSource = parsedInput.rawObject?["source"] as? String
             if subcommand == "session-start",
-               (parsedInput.rawObject?["source"] as? String) == "fork",
+               sessionSource == "fork",
                ClaudeBackgroundFork.isRunningInBackgroundHost() {
                 if let fork = ClaudeBackgroundFork.detect(parsedInput: parsedInput, sessionStore: sessionStore, transcriptWait: 0.8) {
                     routeBackgroundFork(fork)
                 } else {
                     ClaudeBackgroundFork.spawnDetachedRouter(rawInput: rawInput)
                 }
+                print("OK")
+                break
+            }
+            // Claude Code 2.1.33x reports a /fork as `source: "startup"`, with its
+            // "⑂ …" name and the parent's /fork output already on disk; check
+            // without waiting so ordinary startups are not delayed.
+            if subcommand == "session-start", sessionSource == "startup",
+               let fork = ClaudeBackgroundFork.detect(parsedInput: parsedInput, sessionStore: sessionStore, transcriptWait: 0) {
+                routeBackgroundFork(fork)
                 print("OK")
                 break
             }
@@ -33075,14 +33085,15 @@ struct CMUXTermMain {
 /// A Claude Code `/fork` session (hosted by Claude's background daemon) and
 /// the tab running the conversation it was copied from.
 private struct ClaudeBackgroundFork {
+    private static let forkMarker = "\u{2442}" // ⑂, Claude Code's fork name prefix
     let sessionId: String
     /// Parent tab (workspace id, surface id), when cmux knows the parent session.
     let parent: (workspaceId: String, surfaceId: String)?
     /// The `/fork <text>` argument, used to name the new tab.
     let prompt: String?
 
-    /// Returns nil unless the transcript's `derived-from` record (written by
-    /// Claude right after the fork starts) shows a background fork.
+    /// Returns nil unless the transcript shows a background `/fork` (see
+    /// `forkParent`) whose parent session can be identified.
     static func detect(
         parsedInput: ClaudeHookParsedInput,
         sessionStore: ClaudeHookSessionStore,
@@ -33090,18 +33101,84 @@ private struct ClaudeBackgroundFork {
     ) -> ClaudeBackgroundFork? {
         guard let sessionId = parsedInput.sessionId,
               let transcriptPath = parsedInput.transcriptPath else { return nil }
-        guard let lineage = derivedFrom(transcriptPath: transcriptPath, wait: transcriptWait) else {
-            debugLog("fork \(sessionId.prefix(8)): no derived-from within \(transcriptWait)s")
+        guard let lineage = forkParent(sessionId: sessionId, transcriptPath: transcriptPath, wait: transcriptWait) else {
+            debugLog("fork \(sessionId.prefix(8)): no fork lineage within \(transcriptWait)s")
             return nil
         }
-        guard lineage.via == "background" else { return nil }
         let record = try? sessionStore.lookup(sessionId: lineage.parentId)
         debugLog("fork \(sessionId.prefix(8)): parent \(lineage.parentId.prefix(8)) tab \(record?.surfaceId.prefix(8) ?? "unknown")")
+        let parentTranscript = record?.transcriptPath ?? lineage.parentTranscriptPath
         return ClaudeBackgroundFork(
             sessionId: sessionId,
             parent: record.map { ($0.workspaceId, $0.surfaceId) },
-            prompt: record?.transcriptPath.flatMap { forkPrompt(parentTranscriptPath: $0, forkSessionId: sessionId) }
+            prompt: parentTranscript.flatMap { forkPrompt(parentTranscriptPath: $0, forkSessionId: sessionId) }
         )
+    }
+
+    /// Finds the parent of a background `/fork`. Older Claude Code writes a
+    /// `derived-from` record whose last entry has `via: "background"`. Newer
+    /// versions (2.1.33x) write no lineage and report SessionStart
+    /// `source: "startup"`; there the fork's transcript opens with an agent
+    /// name containing "⑂" ("⑂ <text>" or "<parent title> ⑂ <text>"), and
+    /// the parent's transcript already holds the `/fork`
+    /// output line naming the fork's short id.
+    private static func forkParent(
+        sessionId: String,
+        transcriptPath: String,
+        wait: TimeInterval
+    ) -> (parentId: String, parentTranscriptPath: String?)? {
+        let deadline = Date().addingTimeInterval(wait)
+        repeat {
+            var namedAsFork = false
+            for line in (readHead(path: transcriptPath, maxBytes: 64 * 1024) ?? "").split(separator: "\n") {
+                if line.contains("\"derived-from\"") {
+                    // `sessions` is the full ancestry, oldest first; the last
+                    // entry is the immediate parent.
+                    guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                          let parent = (object["sessions"] as? [[String: Any]])?.last,
+                          let parentId = parent["id"] as? String else { continue }
+                    return parent["via"] as? String == "background" ? (parentId, nil) : nil
+                }
+                if !namedAsFork, line.contains("\"agent-name\""),
+                   let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                   (object["agentName"] as? String)?.contains(forkMarker) == true {
+                    namedAsFork = true
+                }
+            }
+            if namedAsFork, let parent = parentByForkCommand(sessionId: sessionId, transcriptPath: transcriptPath) {
+                return (parent.id, parent.transcriptPath)
+            }
+            guard Date() < deadline else { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        } while true
+        return nil
+    }
+
+    /// The sibling transcript (same project folder, recently written) whose
+    /// `/fork` command output names this fork's short id.
+    private static func parentByForkCommand(sessionId: String, transcriptPath: String) -> (id: String, transcriptPath: String)? {
+        let shortId = String(sessionId.prefix(8))
+        let directory = (transcriptPath as NSString).deletingLastPathComponent
+        let ownName = (transcriptPath as NSString).lastPathComponent
+        let fileManager = FileManager.default
+        guard let names = try? fileManager.contentsOfDirectory(atPath: directory) else { return nil }
+        let cutoff = Date().addingTimeInterval(-10 * 60)
+        let candidates = names
+            .filter { $0.hasSuffix(".jsonl") && $0 != ownName }
+            .map { (directory as NSString).appendingPathComponent($0) }
+            .compactMap { path -> (String, Date)? in
+                guard let modified = (try? fileManager.attributesOfItem(atPath: path))?[.modificationDate] as? Date,
+                      modified > cutoff else { return nil }
+                return (path, modified)
+            }
+            .sorted { $0.1 > $1.1 }
+            .prefix(20)
+        for (path, _) in candidates where forkCommandArgs(parentTranscriptPath: path, forkSessionId: sessionId) != nil {
+            let id = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+            debugLog("fork \(shortId): parent \(id.prefix(8)) from /fork output")
+            return (id, path)
+        }
+        return nil
     }
 
     /// True when this hook runs inside Claude's background-session host
@@ -33160,27 +33237,15 @@ private struct ClaudeBackgroundFork {
         }
     }
 
-    private static func derivedFrom(transcriptPath: String, wait: TimeInterval) -> (parentId: String, via: String?)? {
-        let deadline = Date().addingTimeInterval(wait)
-        repeat {
-            for line in (readHead(path: transcriptPath, maxBytes: 64 * 1024) ?? "").split(separator: "\n")
-            where line.contains("\"derived-from\"") {
-                // `sessions` is the full ancestry, oldest first; the last entry is
-                // the immediate parent. Sessions started with `claude --bg` carry a
-                // leading `launch` entry, so a /fork of one reads [launch…, background].
-                guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                      let parent = (object["sessions"] as? [[String: Any]])?.last,
-                      let parentId = parent["id"] as? String else { continue }
-                return (parentId, parent["via"] as? String)
-            }
-            Thread.sleep(forTimeInterval: 0.05)
-        } while Date() < deadline
-        return nil
+    /// The `/fork <text>` argument whose output names this fork, from the
+    /// parent transcript's tail.
+    private static func forkPrompt(parentTranscriptPath: String, forkSessionId: String) -> String? {
+        forkCommandArgs(parentTranscriptPath: parentTranscriptPath, forkSessionId: forkSessionId) ?? nil
     }
 
-    /// The text of the `/fork <text>` command whose output names this fork,
-    /// from the parent transcript's tail.
-    private static func forkPrompt(parentTranscriptPath: String, forkSessionId: String) -> String? {
+    /// `.some(args)` when the transcript's tail holds the `/fork` output line
+    /// naming this fork's short id (`args` is nil for a bare `/fork`).
+    private static func forkCommandArgs(parentTranscriptPath: String, forkSessionId: String) -> String?? {
         guard let tail = readTail(path: parentTranscriptPath, maxBytes: 512 * 1024) else { return nil }
         let shortId = String(forkSessionId.prefix(8))
         for line in tail.split(separator: "\n").reversed() where line.contains("\"commandRun\"") && line.contains(shortId) {
@@ -33188,7 +33253,7 @@ private struct ClaudeBackgroundFork {
                   let commandRun = object["commandRun"] as? [String: Any],
                   commandRun["command"] as? String == "fork" else { continue }
             let args = (commandRun["args"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return args?.isEmpty == false ? args : nil
+            return .some(args?.isEmpty == false ? args : nil)
         }
         return nil
     }

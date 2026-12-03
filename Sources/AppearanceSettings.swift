@@ -206,7 +206,10 @@ enum AppearanceSettings {
     ) -> NSAppearance? {
         switch mode {
         case .system:
-            return duringLaunch ? environment.systemAppearance() : nil
+            // Never pin an explicit appearance in system mode, not even at launch.
+            // A pinned NSApp.appearance stops AppKit from propagating later macOS
+            // light/dark switches, leaving the sidebar and terminals stuck.
+            return nil
         case .light:
             return NSAppearance(named: .aqua)
         case .dark:

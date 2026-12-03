@@ -1296,13 +1296,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         DistributedNotificationCenter.default().addObserver(
             self,
-            selector: #selector(handleSystemInterfaceThemeChanged(_:)),
-            name: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
-            object: nil,
-            suspensionBehavior: .deliverImmediately
-        )
-        DistributedNotificationCenter.default().addObserver(
-            self,
             selector: #selector(handleThemesReloadNotification(_:)),
             name: CmuxThemeNotifications.reloadConfig,
             object: nil,
@@ -16941,18 +16934,6 @@ private extension AppDelegate {
     @discardableResult
     func handleMinimalModeSidebarChromeMouseDown(window: NSWindow, event: NSEvent) -> Bool {
         windowDecorationsController.handleMinimalModeSidebarChromeMouseDown(window: window, event: event)
-    }
-
-    /// macOS light/dark switch. Re-apply the stored mode so system mode clears any
-    /// app-level override and the terminals reload their light/dark theme at once,
-    /// even when no surface gets viewDidChangeEffectiveAppearance.
-    @objc func handleSystemInterfaceThemeChanged(_ notification: Notification) {
-        DispatchQueue.main.async {
-            AppearanceSettings.applyStoredMode(
-                rawValue: UserDefaults.standard.string(forKey: AppearanceSettings.appearanceModeKey),
-                source: "system.interfaceThemeChanged"
-            )
-        }
     }
 
     @objc func handleThemesReloadNotification(_ notification: Notification) {

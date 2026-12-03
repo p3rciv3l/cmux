@@ -31,7 +31,6 @@ enum AppearanceSettings {
     struct LiveApplyEnvironment {
         let setApplicationAppearance: (NSAppearance?) -> Void
         let synchronizeTerminalThemeWithAppearance: (NSAppearance?, String) -> Void
-        let systemAppearance: () -> NSAppearance?
 
         static var live: LiveApplyEnvironment {
             AppearanceSettings.currentLiveEnvironmentProvider()()
@@ -56,9 +55,6 @@ enum AppearanceSettings {
             },
             synchronizeTerminalThemeWithAppearance: { appearance, source in
                 GhosttyApp.shared.synchronizeThemeWithAppearance(appearance, source: source)
-            },
-            systemAppearance: {
-                AppearanceSettings.systemNSAppearance()
             }
         )
     }
@@ -123,10 +119,6 @@ enum AppearanceSettings {
         return (systemAppearance ?? .current(defaults: defaults)).prefersDark ? .dark : .light
     }
 
-    static func systemNSAppearance(defaults: UserDefaults = .standard) -> NSAppearance? {
-        NSAppearance(named: SystemAppearance.current(defaults: defaults).prefersDark ? .darkAqua : .aqua)
-    }
-
     static func colorSchemeOverride(for rawValue: String?) -> ColorScheme? {
         switch mode(for: rawValue) {
         case .system, .auto:
@@ -160,7 +152,6 @@ enum AppearanceSettings {
         rawValue: String?,
         defaults: UserDefaults = .standard,
         source: String,
-        duringLaunch: Bool = false,
         synchronizeTerminalTheme: Bool = true,
         environment: LiveApplyEnvironment = .live
     ) -> AppearanceMode {
@@ -171,7 +162,6 @@ enum AppearanceSettings {
         applyLiveMode(
             normalized,
             source: source,
-            duringLaunch: duringLaunch,
             synchronizeTerminalTheme: synchronizeTerminalTheme,
             environment: environment
         )
@@ -182,16 +172,11 @@ enum AppearanceSettings {
     static func applyLiveMode(
         _ mode: AppearanceMode,
         source: String,
-        duringLaunch: Bool = false,
         synchronizeTerminalTheme: Bool = true,
         environment: LiveApplyEnvironment = .live
     ) -> AppearanceMode {
         let normalized = Self.mode(for: mode.rawValue)
-        let appearance = applicationAppearance(
-            for: normalized,
-            duringLaunch: duringLaunch,
-            environment: environment
-        )
+        let appearance = applicationAppearance(for: normalized)
         environment.setApplicationAppearance(appearance)
         if synchronizeTerminalTheme {
             environment.synchronizeTerminalThemeWithAppearance(appearance, source)
@@ -199,23 +184,16 @@ enum AppearanceSettings {
         return normalized
     }
 
-    private static func applicationAppearance(
-        for mode: AppearanceMode,
-        duringLaunch: Bool,
-        environment: LiveApplyEnvironment
-    ) -> NSAppearance? {
+    // System mode never pins an app appearance, not even at launch: a pinned
+    // NSApp.appearance stops AppKit from propagating macOS light/dark switches.
+    private static func applicationAppearance(for mode: AppearanceMode) -> NSAppearance? {
         switch mode {
-        case .system:
-            // Never pin an explicit appearance in system mode, not even at launch.
-            // A pinned NSApp.appearance stops AppKit from propagating later macOS
-            // light/dark switches, leaving the sidebar and terminals stuck.
+        case .system, .auto:
             return nil
         case .light:
             return NSAppearance(named: .aqua)
         case .dark:
             return NSAppearance(named: .darkAqua)
-        case .auto:
-            return nil
         }
     }
 

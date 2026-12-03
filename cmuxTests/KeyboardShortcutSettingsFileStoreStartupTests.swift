@@ -237,9 +237,6 @@ final class KeyboardShortcutSettingsFileStoreStartupTests: XCTestCase {
                             appearance: appearance?.bestMatch(from: [.darkAqua, .aqua]),
                             source: source
                         ))
-                    },
-                    systemAppearance: {
-                        NSAppearance(named: .aqua)
                     }
                 )
             }
@@ -315,9 +312,6 @@ final class KeyboardShortcutSettingsFileStoreStartupTests: XCTestCase {
                             reachedTerminalReloadDuringInit = true
                         }
                         terminalReloadSources.append(source)
-                    },
-                    systemAppearance: {
-                        NSAppearance(named: .aqua)
                     }
                 )
             }
@@ -626,9 +620,6 @@ final class KeyboardShortcutSettingsFileStoreStartupTests: XCTestCase {
                     synchronizeTerminalThemeWithAppearance: { appearance, source in
                         synchronizedAppearanceName = appearance?.bestMatch(from: [.darkAqua, .aqua])
                         synchronizedSources.append(source)
-                    },
-                    systemAppearance: {
-                        NSAppearance(named: .aqua)
                     }
                 )
             }

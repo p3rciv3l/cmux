@@ -1200,7 +1200,6 @@ final class CmuxSettingsFileStore {
                 AppearanceSettings.applyStoredMode(
                     rawValue: UserDefaults.standard.string(forKey: change.defaultsKey),
                     source: change.source,
-                    duringLaunch: true,
                     synchronizeTerminalTheme: false,
                     environment: appearanceEnvironment
                 )
@@ -1605,7 +1604,6 @@ final class CmuxSettingsFileStore {
                     AppearanceSettings.applyStoredMode(
                         rawValue: UserDefaults.standard.string(forKey: change.defaultsKey),
                         source: change.source,
-                        duringLaunch: !change.synchronizeAppearanceTerminalTheme,
                         synchronizeTerminalTheme: change.synchronizeAppearanceTerminalTheme,
                         environment: self.appearanceEnvironment
                     )

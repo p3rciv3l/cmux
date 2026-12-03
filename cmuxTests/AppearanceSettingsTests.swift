@@ -415,10 +415,6 @@ final class AppearanceSettingsTests: XCTestCase {
             synchronizeTerminalThemeWithAppearance: { appearance, source in
                 synchronizedAppearanceName = appearance?.bestMatch(from: [.darkAqua, .aqua])
                 synchronizedSource = source
-            },
-            systemAppearance: {
-                XCTFail("Dark mode should not resolve system appearance")
-                return nil
             }
         )
 
@@ -452,10 +448,6 @@ final class AppearanceSettingsTests: XCTestCase {
             },
             synchronizeTerminalThemeWithAppearance: { appearance, _ in
                 synchronizedAppearanceWasCleared = appearance == nil
-            },
-            systemAppearance: {
-                XCTFail("System mode should clear the app override after launch")
-                return NSAppearance(named: .darkAqua)
             }
         )
 
@@ -491,10 +483,6 @@ final class AppearanceSettingsTests: XCTestCase {
             synchronizeTerminalThemeWithAppearance: { appearance, source in
                 synchronizedAppearanceName = appearance?.bestMatch(from: [.darkAqua, .aqua])
                 synchronizedSource = source
-            },
-            systemAppearance: {
-                XCTFail("Dark mode should not resolve system appearance")
-                return nil
             }
         )
         let observer = AppearanceSettingsUserDefaultsObserver(

@@ -174,7 +174,11 @@ struct cmuxApp: App {
         StartupBreadcrumbLog.append("app.init.language.applied")
 
         let startupAppearance = AppearanceSettings.resolvedMode()
-        Self.applyAppearance(startupAppearance, duringLaunch: true)
+        AppearanceSettings.applyLiveMode(
+            startupAppearance,
+            source: "cmuxApp.launch",
+            synchronizeTerminalTheme: false
+        )
         StartupBreadcrumbLog.append("app.init.appearance.applied", fields: ["mode": startupAppearance.rawValue])
         let defaults = UserDefaults.standard
         AppBundleIconPersistencePolicy.updateDisableDefault(
@@ -1057,15 +1061,6 @@ struct cmuxApp: App {
         if appearanceMode != mode.rawValue {
             appearanceMode = mode.rawValue
         }
-    }
-
-    private static func applyAppearance(_ mode: AppearanceMode, duringLaunch: Bool = false) {
-        AppearanceSettings.applyLiveMode(
-            mode,
-            source: duringLaunch ? "cmuxApp.launch" : "cmuxApp.applyAppearance",
-            duringLaunch: duringLaunch,
-            synchronizeTerminalTheme: !duringLaunch
-        )
     }
 
     private func updateSocketController() {

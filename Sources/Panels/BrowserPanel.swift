@@ -3022,6 +3022,24 @@ final class BrowserPanel: Panel, ObservableObject {
     /// Popup windows owned by this panel (for lifecycle cleanup)
     private var popupControllers: [BrowserPopupWindowController] = []
 
+    /// WKWebView reports `window.outerWidth`/`outerHeight` as 0 unless the host app
+    /// supplies the window frame. Google Docs and Sheets size their page canvases from
+    /// outer/inner, so they draw at 0.5x and look blurry on Retina. Fill in the visible
+    /// size only when the value is 0, so pages that get a real value are untouched.
+    /// Main frame only, at document start, like the other bootstrap scripts.
+    static let outerWindowSizeBootstrapScriptSource = """
+    (() => {
+      try {
+        if (!window.outerWidth) {
+          Object.defineProperty(window, "outerWidth", { get: () => window.innerWidth, configurable: true });
+        }
+        if (!window.outerHeight) {
+          Object.defineProperty(window, "outerHeight", { get: () => window.innerHeight, configurable: true });
+        }
+      } catch (e) {}
+    })();
+    """
+
     static let telemetryHookBootstrapScriptSource = """
     (() => {
       if (window.__cmuxHooksInstalled) return true;
@@ -4167,6 +4185,13 @@ final class BrowserPanel: Panel, ObservableObject {
         // Main frame only — injecting into cross-origin iframes causes CAPTCHA providers
         // (reCAPTCHA, hCaptcha, Cloudflare Turnstile) to detect the overridden console.*
         // methods and __cmux* globals as environment tampering, failing the challenge.
+        configuration.userContentController.addUserScript(
+            WKUserScript(
+                source: Self.outerWindowSizeBootstrapScriptSource,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            )
+        )
         configuration.userContentController.addUserScript(
             WKUserScript(
                 source: Self.telemetryHookBootstrapScriptSource,
